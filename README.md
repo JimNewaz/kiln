@@ -24,6 +24,8 @@ Or just **type what you need** in your own words ("users in Dhaka see yesterday'
 6. The **Reviewer** reviews the fix. If it asks for changes, the work goes back to the Fixer automatically.
 7. You see the diff and press `m` to merge.
 
+If an agent **needs more information**, it doesn't give up. Kiln shows its questions, you type the answer, and the same agent continues. If it was blocked from a website it needed, you can tick a box to allow that website (saved for the project).
+
 A real run of a timezone bug ("Dhaka users see yesterday's date after midnight") went from report to reviewed fix with two new tests in 64 seconds, for $0.25 of plan usage.
 
 **What you control**, in "Set up agents":

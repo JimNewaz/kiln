@@ -19,10 +19,12 @@ stages:
         standards are involved? Read their docs for the parts that matter.
       - Read this project's code to see where the feature fits and what already exists.
       - Note anything that would cost money, need an account or need a human decision.
-      Report your findings with links, and recommend an approach.
+      Report your findings with links, and recommend an approach. If you can't go
+      on without the human (a choice between approaches, missing details), answer
+      "blocked" and ask your questions as a short numbered list.
     verdicts:
       done: next
-      blocked: stop
+      blocked: ask
 
   - id: planner
     title: Planner
@@ -36,10 +38,12 @@ stages:
       - The files to change or add, and what each change does.
       - The steps in order, the tests to add, and the acceptance criteria.
       - What's out of scope, and the risks.
-      Keep it concrete enough that a builder can follow it without guessing.
+      Keep it concrete enough that a builder can follow it without guessing. If a
+      decision only the human can make blocks the plan, answer "blocked" and ask it
+      as a short numbered list of questions.
     verdicts:
       ready: next
-      blocked: stop
+      blocked: ask
 
   - id: builder
     title: Builder
@@ -51,10 +55,11 @@ stages:
       Build the feature by following the plan.
       - Add the tests the plan lists, and run them.
       - Don't add things the plan doesn't ask for.
-      If you were sent back, fix every point you were given.
+      If you were sent back, fix every point you were given. If you can't finish
+      without the human, answer "blocked" and ask your questions as a numbered list.
     verdicts:
       done: next
-      blocked: stop
+      blocked: ask
 
   - id: checker
     title: Plan checker
