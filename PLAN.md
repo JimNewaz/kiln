@@ -237,7 +237,7 @@ kiln/  (repo)
 - [ ] Docker/Podman sandbox (macOS and stronger isolation)
 - [ ] GitHub host via GitHub App (bot identity)
 - [x] `kiln run <task>` (local): worktree on `kiln/task-N`, coder in the sandbox, Kiln commits on the host (hooks off, default ignore list for caches), Kiln runs `checks` in the sandbox, task ends `merge_ready` / `changes_requested` / `needs_human` / `blocked`. Verified live: real coder added a function and a test, checks passed, $0.055
-- [ ] Push and open a draft PR as the GitHub App (needs the App)
+- [x] GitHub bot via the app-manifest flow (local page → Create GitHub App → install on chosen repos); key stored 0600 outside the sandbox; per-push 1-hour tokens scoped to one repo (contents + pull_requests), passed to git through the environment; `p` pushes and opens a draft PR with the agents' findings; commits are authored by the bot when connected. Tested against a fake GitHub API; the real 3-click setup is the user's step
 
 ### Phase 1: MVP, L1 (week 3–5)
 - Roles: planner, test-writer, coder, reviewer, fixer. Fast lanes.

@@ -136,3 +136,28 @@ def test_set_up_agents(project: RepoPaths) -> None:
     assert bug.stage("fixer").pause_after is True
     assert (project.root / ".kiln" / "workflows" / "bug.yaml").exists()
     assert cfg.load(project.config).checks == ["npm test", "npm run lint"]
+
+
+def test_connect_github_from_setup(
+    project: RepoPaths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from textual.widgets import Static
+
+    from kiln.tui.app import ConnectScreen
+
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    app = KilnApp(project)
+
+    async def scenario() -> None:
+        async with app.run_test(size=(150, 50)) as pilot:
+            app.push_screen(SetupScreen())
+            await wait_for(pilot, lambda: isinstance(app.screen, SetupScreen))
+            await pilot.pause()
+            status = app.screen.query_one("#github-status", Static)
+            assert "press g" in str(status.render())
+            await pilot.press("g")
+            await wait_for(pilot, lambda: isinstance(app.screen, ConnectScreen))
+            await pilot.press("escape")
+            await wait_for(pilot, lambda: isinstance(app.screen, SetupScreen))
+
+    asyncio.run(scenario())
