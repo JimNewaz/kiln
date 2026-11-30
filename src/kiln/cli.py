@@ -29,6 +29,8 @@ app = typer.Typer(
 )
 task_app = typer.Typer(no_args_is_help=True, help="Add, list and move tasks.")
 app.add_typer(task_app, name="task")
+github_app = typer.Typer(no_args_is_help=True, help="The GitHub bot that opens draft PRs.")
+app.add_typer(github_app, name="github")
 
 RepoOpt = Annotated[Path, typer.Option("--repo", "-C", help="Project folder (default: here).")]
 
@@ -522,3 +524,51 @@ def watch(
                     view.update(watcher.render())
         except KeyboardInterrupt:
             pass
+
+
+@github_app.command("connect")
+def github_connect(
+    name: Annotated[str, typer.Option(help="The bot's name (unique on GitHub).")] = "kiln-dev-bot",
+) -> None:
+    """Create the GitHub bot: opens GitHub with everything filled in."""
+    import webbrowser
+
+    from kiln import github
+
+    conn = github.Connection(name)
+    url = conn.start()
+    typer.echo(f"Opening {url} ... (open it yourself if no browser appears)")
+    typer.echo("On GitHub: click Create GitHub App, then pick your repositories and Install.")
+    webbrowser.open(url)
+    try:
+        creds = conn.wait()
+    except github.GitHubError as e:
+        raise _fail(str(e)) from None
+    typer.echo(f"Created {creds.slug}. Finish by installing it: {creds.install_url()}")
+
+
+@github_app.command("status")
+def github_status() -> None:
+    """Show whether the GitHub bot is connected."""
+    from kiln import github
+
+    creds = github.load()
+    if creds is None:
+        typer.echo("not connected: run `kiln github connect`, or press g in Set up agents")
+        return
+    typer.echo(f"bot: {creds.slug} (app {creds.app_id})  {creds.html_url}")
+    typer.echo(f"add repositories: {creds.install_url()}")
+
+
+@app.command("publish")
+def publish_cmd(job_id: int, repo: RepoOpt = Path(".")) -> None:
+    """Push a finished job's branch and open a draft PR as the GitHub bot."""
+    from kiln import github
+    from kiln.publish import publish
+
+    with _store(repo) as store:
+        try:
+            url = publish(store, _paths(repo), store.job(job_id))
+        except (github.GitHubError, UnknownTask) as e:
+            raise _fail(str(e)) from None
+    typer.echo(url)

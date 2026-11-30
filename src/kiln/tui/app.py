@@ -38,7 +38,7 @@ from textual.widgets import (
 from textual.widgets.option_list import Option
 
 from kiln import config as cfg
-from kiln import git
+from kiln import git, github, publish
 from kiln import workflow as wfmod
 from kiln.jobs import Decision, JobOutcome, StageResult, run_job
 from kiln.jobview import JobView, StageView
@@ -410,6 +410,7 @@ class RunScreen(Screen[None]):
         Binding("ctrl+x", "stop", "Stop", priority=True),
         Binding("d", "diff", "Diff"),
         Binding("m", "merge", "Merge"),
+        Binding("p", "publish", "Open PR"),
         Binding("escape", "home", "Home"),
     ]
 
@@ -486,6 +487,7 @@ class RunScreen(Screen[None]):
             "stop": self.outcome is None and not self.stop_event.is_set(),
             "diff": has_branch,
             "merge": has_branch,
+            "publish": has_branch,
         }
         return visible.get(action, True)  # False hides the key from the footer
 
@@ -581,7 +583,10 @@ class RunScreen(Screen[None]):
             lines.append(
                 f"   {len(outcome.files)} file(s): {', '.join(outcome.files[:6])}", style="dim"
             )
-            lines.append("\n[d] see the change   [m] merge it   [esc] home", style="bold")
+            lines.append(
+                "\n[d] see the change   [m] merge it   [p] push + open a draft PR   [esc] home",
+                style="bold",
+            )
         else:
             lines.append("\n[esc] home", style="bold")
         box = self.query_one("#result")
@@ -603,6 +608,10 @@ class RunScreen(Screen[None]):
     def action_merge(self) -> None:
         if self.outcome and self.outcome.branch:
             merge_flow(self.app, self.outcome.job, self.outcome.branch)
+
+    def action_publish(self) -> None:
+        if self.outcome and self.outcome.branch:
+            publish_flow(self.app, self.store.job(self.outcome.job.id))
 
     def action_home(self) -> None:
         if self.outcome is None and not self.stop_event.is_set():
@@ -637,6 +646,115 @@ def merge_flow(app: Any, job: Job, branch: str) -> None:
         ),
         done,
     )
+
+
+def publish_flow(app: Any, job: Job) -> None:
+    """Push the job's branch and open a draft PR as the bot (asks first if needed)."""
+    if github.load() is None:
+        app.notify("Connect GitHub first: Set up agents, then press g.", severity="warning",
+                   timeout=8)  # fmt: skip
+        return
+    if not job.branch:
+        app.notify("This job has no branch to publish.", severity="warning")
+        return
+
+    def go(yes: bool | None = True) -> None:
+        if yes:
+            app.notify("Pushing and opening a draft PR...")
+            _publish_in_thread(app, job)
+
+    if publish.unpushed_base(app.paths, job):
+        app.push_screen(
+            ConfirmScreen(
+                "This job started from commits that aren't on GitHub yet.\n"
+                "They'll be included in the PR too. Open it anyway?"
+            ),
+            go,
+        )
+    else:
+        go()
+
+
+def _publish_in_thread(app: Any, job: Job) -> None:
+    def work() -> None:
+        try:
+            with Store(app.paths.db) as store:
+                url = publish.publish(store, app.paths, job)
+        except github.GitHubError as e:
+            app.call_from_thread(app.notify, str(e), severity="error", timeout=12)
+            return
+        app.call_from_thread(app.notify, f"Draft PR ready: {url}", timeout=15)
+        import webbrowser
+
+        webbrowser.open(url)
+
+    threading.Thread(target=work, name="kiln-publish", daemon=True).start()
+
+
+class ConnectScreen(ModalScreen[None]):
+    """Create the GitHub bot (GitHub's app-manifest flow) in a few clicks."""
+
+    BINDINGS: ClassVar[list[BindingType]] = [Binding("escape", "close", "Close")]
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="confirm"):
+            yield Static(Text("Connect Kiln to GitHub", style="bold"))
+            yield Static(
+                Text(
+                    "Kiln will open GitHub with a bot app already filled in. It may only\n"
+                    "push its own branches and open pull requests, in the repositories\n"
+                    "you choose.\n\n"
+                    "1. Check the name below, then press Open GitHub\n"
+                    "2. On GitHub, click Create GitHub App\n"
+                    "3. Pick your repositories, then click Install",
+                    style="",
+                )
+            )
+            yield Label("Bot name (must be unique on GitHub)", classes="question")
+            yield Input(value=github.DEFAULT_NAME, id="bot-name")
+            yield Static(id="connect-status")
+            with Horizontal(classes="buttons"):
+                yield Button("Open GitHub", id="open", variant="primary")
+                yield Button("Close", id="close")
+
+    @on(Button.Pressed, "#close")
+    def action_close(self) -> None:
+        conn = getattr(self, "conn", None)
+        if conn is not None:
+            conn.close()
+        self.dismiss(None)
+
+    @on(Button.Pressed, "#open")
+    def open_github(self) -> None:
+        import webbrowser
+
+        name = self.query_one("#bot-name", Input).value.strip() or github.DEFAULT_NAME
+        self.conn = github.Connection(name)
+        url = self.conn.start()
+        webbrowser.open(url)
+        self.query_one("#connect-status", Static).update(
+            Text(f"Waiting for GitHub... (if no browser opened, visit {url})", style="yellow")
+        )
+        self.query_one("#open", Button).disabled = True
+        self.wait_for_github()
+
+    @work(thread=True, exclusive=True)
+    def wait_for_github(self) -> None:
+        try:
+            creds = self.conn.wait()
+        except github.GitHubError as e:
+            self.app.call_from_thread(self._show, f"✗ {e}", "bold red")
+            return
+        self.app.call_from_thread(
+            self._show,
+            f"✓ Created {creds.slug}. Now choose the repositories in your browser and click "
+            "Install. Then you're done.",
+            "bold green",
+        )
+
+    def _show(self, msg: str, style: str) -> None:
+        self.query_one("#connect-status", Static).update(Text(msg, style=style))
+        self.query_one("#open", Button).disabled = False
 
 
 class ConfirmScreen(ModalScreen[bool]):
@@ -687,6 +805,7 @@ class JobScreen(Screen[None]):
     BINDINGS: ClassVar[list[BindingType]] = [
         Binding("d", "diff", "Diff"),
         Binding("m", "merge", "Merge"),
+        Binding("p", "publish", "Open PR"),
         Binding("escape", "app.pop_screen", "Back"),
     ]
 
@@ -740,6 +859,9 @@ class JobScreen(Screen[None]):
         if self.job.branch:
             merge_flow(self.app, self.job, self.job.branch)
 
+    def action_publish(self) -> None:
+        publish_flow(self.app, self.job)
+
 
 # -- set up agents --------------------------------------------------------------------
 
@@ -753,6 +875,7 @@ class SetupScreen(Screen[None]):
         Binding("p", "flip('pause_after')", "Asks you"),
         Binding("ctrl+s", "save", "Save", priority=True),
         Binding("r", "reset", "Reset"),
+        Binding("g", "connect_github", "Connect GitHub"),
         Binding("escape", "app.pop_screen", "Back"),
     ]
 
@@ -761,6 +884,7 @@ class SetupScreen(Screen[None]):
         with Horizontal(id="setup"):
             yield OptionList(id="setup-wfs")
             with Vertical(id="setup-right"):
+                yield Static(id="github-status", classes="note")
                 yield Static(id="setup-title")
                 yield DataTable(id="stages", cursor_type="row", zebra_stripes=True)
                 yield Static(
@@ -804,6 +928,7 @@ class SetupScreen(Screen[None]):
         )
         extra = [h for h in conf.sandbox.allow_hosts if h != "api.anthropic.com"]
         self.query_one("#hosts", Input).value = ", ".join(extra)
+        self.show_github()
         self.current = next(iter(self.wfs))
         menu.highlighted = 0
         self.draw()
@@ -907,6 +1032,20 @@ class SetupScreen(Screen[None]):
             self.notify(f"Not saved: {e}", severity="error", timeout=10)
             return
         self.notify("Saved for this project.", severity="information")
+
+    def on_screen_resume(self) -> None:
+        self.show_github()
+
+    def show_github(self) -> None:
+        creds = github.load()
+        self.query_one("#github-status", Static).update(
+            Text(f"✓ GitHub bot: {creds.slug} (finished jobs: press p to open a draft PR)",
+                 style="green") if creds else
+            Text("GitHub not connected: press g to create the bot (about 3 clicks)",
+                 style="yellow"))  # fmt: skip
+
+    def action_connect_github(self) -> None:
+        self.app.push_screen(ConnectScreen(), lambda _: self.show_github())
 
     def action_reset(self) -> None:
         app = kiln_app(self)

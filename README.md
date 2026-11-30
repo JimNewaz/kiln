@@ -37,6 +37,8 @@ A real run of a timezone bug ("Dhaka users see yesterday's date after midnight")
 - Kiln runs your checks itself instead of trusting the agent.
 - You merge.
 
+**GitHub bot (optional):** in "Set up agents", press `g` and Kiln opens GitHub with a private bot app already filled in. You click **Create GitHub App**, pick your repositories, and click **Install**. After that, press `p` on a finished job: the bot pushes the job's branch and opens a **draft PR** with the agents' findings, and you review and merge on GitHub. The bot may only push branches and open PRs in the repositories you picked. Its key stays in `~/.config/kiln/github-app/`, which agents can never see.
+
 **Works with real projects:**
 - **Folder of projects:** run `kiln` in a folder that holds several projects (like `backend/` and `frontend/`) and it asks which one.
 - **Dependencies:** your installed `node_modules` are shared as a throwaway copy, so agents can use them but never change yours. Python virtualenvs are shared read-only.

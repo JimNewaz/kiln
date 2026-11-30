@@ -7,6 +7,7 @@ agent-controlled code outside the sandbox.
 
 from __future__ import annotations
 
+import os
 import subprocess
 from pathlib import Path
 
@@ -34,6 +35,21 @@ def git(cwd: Path, *args: str, check: bool = True) -> str:
     )
     if check and out.returncode != 0:
         raise GitError(f"git {' '.join(args)}: {out.stderr.strip() or out.stdout.strip()}")
+    return out.stdout.strip()
+
+
+def git_env(cwd: Path, env: dict[str, str], *args: str) -> str:
+    """Like ``git`` but with extra environment (used to hand git a token without argv)."""
+    out = subprocess.run(
+        ["git", *_SAFE, "-C", str(cwd), *args],
+        capture_output=True,
+        text=True,
+        check=False,
+        env={**os.environ, **env},
+    )
+    if out.returncode != 0:
+        # Never echo the environment: it may hold a token.
+        raise GitError(f"git {' '.join(args[:2])}: {out.stderr.strip()[-500:]}")
     return out.stdout.strip()
 
 
@@ -75,8 +91,8 @@ def changed_files(worktree: Path) -> list[str]:
     return [line for line in out.splitlines() if line]
 
 
-def commit_all(worktree: Path, message: str) -> str:
-    name, email = KILN_AUTHOR
+def commit_all(worktree: Path, message: str, author: tuple[str, str] | None = None) -> str:
+    name, email = author or KILN_AUTHOR
     git(worktree, *_IGNORE, "add", "--all")
     git(
         worktree,

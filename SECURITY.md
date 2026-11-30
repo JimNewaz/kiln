@@ -19,4 +19,5 @@ Please **don't open a public issue**. Use GitHub's private vulnerability reporti
 - The sandbox is Linux-only (bubblewrap). Docker/Podman support for macOS is planned.
 - With `credentials: subscription`, the Claude login file is readable inside the sandbox. The network allowlist means it can only be used to talk to Anthropic. A compromised agent could still use the login to spend plan usage.
 - `/etc` is mounted read-only in full, so world-readable files under it are visible.
+- The GitHub bot's private key lives in `~/.config/kiln/github-app/private-key.pem` (0600). It's used only by Kiln on the host. `~/.config` is never shared with agents. Each push uses a 1-hour token limited to one repository and to contents and pull requests.
 - Kiln is pre-alpha. Treat it as experimental before pointing it at untrusted repositories.

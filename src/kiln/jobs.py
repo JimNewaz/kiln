@@ -341,6 +341,7 @@ def run_job(
                     git.commit_all(
                         worktree,
                         f"{job.title}\n\n{stage.title}: {result.summary}\n\nKiln-Job: {job.id}\n",
+                        author=_author(),
                     )
                     committed = True
                     out.files = git.diff_names(worktree, base)
@@ -422,6 +423,16 @@ def run_job(
             out.branch = None
             store.update_job(job.id, branch=None)
     return out
+
+
+def _author() -> tuple[str, str] | None:
+    """Commit as the GitHub bot when one is connected, so GitHub shows who wrote it."""
+    from kiln import github
+
+    creds = github.load()
+    if creds and creds.bot_name and creds.bot_email:
+        return creds.bot_name, creds.bot_email
+    return None
 
 
 def _default_adapter(store: Store, job: Job) -> Callable[[Stage, Sandbox], AgentAdapter]:
