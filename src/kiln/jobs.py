@@ -25,7 +25,7 @@ from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
-from kiln import git, roles
+from kiln import budget, git, roles
 from kiln.adapters import AgentAdapter, AgentRequest, get_adapter
 from kiln.config import KilnConfig
 from kiln.paths import RepoPaths
@@ -287,6 +287,7 @@ def run_job(
         git.discard_changes(worktree)
 
     get = adapters or _default_adapter(store, job)
+    spent_before_job = budget.spent_today()
     stages = wf.active
     history: list[StageResult] = []
     notes: list[str] = []
@@ -302,6 +303,14 @@ def run_job(
             remaining = conf.budget.per_run_usd - out.cost_usd
             if remaining < MIN_BUDGET_USD:
                 raise _Stop("stopped", f"job budget spent (${out.cost_usd:.2f})")
+            day_left = conf.budget.per_day_usd - spent_before_job - out.cost_usd
+            if day_left < MIN_BUDGET_USD:
+                raise _Stop(
+                    "stopped",
+                    f"today's limit reached (${conf.budget.per_day_usd:.2f} "
+                    "a day, budget.per_day_usd); it resets at midnight",
+                )
+            remaining = min(remaining, day_left)
             out.job = store.update_job(job.id, state="running", stage=stage.id)
 
             diff = git.diff(worktree, base) if (committed or wf.input.kind == "branch") else ""

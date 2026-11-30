@@ -19,7 +19,7 @@ from __future__ import annotations
 import threading
 from dataclasses import dataclass, field
 
-from kiln import git, roles
+from kiln import budget, git, roles
 from kiln.adapters import AgentAdapter, AgentRequest
 from kiln.config import KilnConfig
 from kiln.paths import RepoPaths
@@ -88,9 +88,15 @@ def go(
             states = ", ".join(f"#{d} is {store.get(d).state}" for d in waiting)
             store.transition(task.id, S.BLOCKED, actor=ACTOR, reason=f"waits on {states}")
             continue
-        remaining = conf.budget.per_run_usd - out.cost_usd
+        remaining = min(
+            conf.budget.per_run_usd - out.cost_usd,
+            conf.budget.per_day_usd - budget.spent_today(),
+        )
         if remaining < MIN_BUDGET_USD:
-            out.reason = f"run budget spent (${out.cost_usd:.2f} of ${conf.budget.per_run_usd:.2f})"
+            out.reason = (
+                f"budget spent (${out.cost_usd:.2f} this run; daily limit "
+                f"${conf.budget.per_day_usd:.2f})"
+            )
             break
         try:
             run = run_task(

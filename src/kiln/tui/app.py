@@ -37,8 +37,9 @@ from textual.widgets import (
 )
 from textual.widgets.option_list import Option
 
+from kiln import budget, git, github, notify, publish
 from kiln import config as cfg
-from kiln import git, github, publish
+from kiln import gc as gcmod
 from kiln import workflow as wfmod
 from kiln.jobs import Decision, JobOutcome, StageResult, run_job
 from kiln.jobview import JobView, StageView
@@ -158,6 +159,16 @@ class KilnApp(App[None]):
 
     def on_mount(self) -> None:
         self.push_screen(HomeScreen())
+        self.clean_up_storage()
+
+    @work(thread=True)
+    def clean_up_storage(self) -> None:
+        """Once a day, quietly: old transcripts and leftover job folders."""
+        try:
+            with Store(self.paths.db) as store:
+                gcmod.maybe_collect(store, self.paths, self.conf)
+        except Exception:  # noqa: S110 - housekeeping must never break the app
+            pass
 
 
 # -- home -------------------------------------------------------------------------
@@ -174,6 +185,7 @@ class HomeScreen(Screen[None]):
         with VerticalScroll(id="home"):
             yield Static("▲ kiln  ·  your AI team, safely sandboxed", classes="banner")
             yield Static(id="checks-note", classes="note")
+            yield Static(id="budget-note", classes="note")
             yield Label("What do you want to do?", classes="question")
             yield OptionList(id="menu")
             yield Label("Recent jobs  (Enter to open)", classes="section")
@@ -212,6 +224,14 @@ class HomeScreen(Screen[None]):
 
     def refresh_checks_note(self) -> None:
         app = kiln_app(self)
+        conf = app.conf
+        self.query_one("#budget-note", Static).update(
+            Text(
+                f"today: ${budget.spent_today():.2f} of ${conf.budget.per_day_usd:.2f} "
+                f"(daily limit)  ·  each job up to ${conf.budget.per_run_usd:.2f}",
+                style="dim",
+            )
+        )
         note = self.query_one("#checks-note", Static)
         self.suggested = [] if app.conf.checks else suggest_checks(app.paths.root)
         if app.conf.checks:
@@ -544,6 +564,11 @@ class RunScreen(Screen[None]):
         self.query_one("#note", Input).focus()
         self.refresh_bindings()
         self.app.bell()
+        notify.desktop(
+            f"Kiln: {self.wf.title} is waiting for you",
+            f"The {stage.title} is done: {result.summary}",
+            urgent=True,
+        )
 
     def answer(self, approve: bool) -> None:
         if not self.awaiting:
@@ -594,6 +619,7 @@ class RunScreen(Screen[None]):
         box.set_class(job.state != "done", "bad")
         self.query_one("#result-text", Static).update(lines)
         self.app.bell()
+        notify.desktop(f"Kiln: {self.wf.title} {job.state}", job.summary)
 
     def crashed(self, error: Exception) -> None:
         self.query_one("#result").remove_class("hidden")

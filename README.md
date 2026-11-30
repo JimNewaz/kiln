@@ -37,6 +37,11 @@ A real run of a timezone bug ("Dhaka users see yesterday's date after midnight")
 - Kiln runs your checks itself instead of trusting the agent.
 - You merge.
 
+**Limits and housekeeping:**
+- Each job has a spending limit, and so does each day across all your projects (`budget.per_day_usd`). The home screen shows today's total.
+- You get a desktop notification and a terminal bell when a job is waiting for you or finished.
+- Old agent transcripts are cleaned up daily: kept for 14 days, 90 for failed jobs, with a 5 GB cap. `kiln gc` runs the cleanup by hand.
+
 **GitHub bot (optional):** in "Set up agents", press `g` and Kiln opens GitHub with a private bot app already filled in. You click **Create GitHub App**, pick your repositories, and click **Install**. After that, press `p` on a finished job: the bot pushes the job's branch and opens a **draft PR** with the agents' findings, and you review and merge on GitHub. The bot may only push branches and open PRs in the repositories you picked. Its key stays in `~/.config/kiln/github-app/`, which agents can never see.
 
 **Works with real projects:**
