@@ -6,6 +6,8 @@
 - Triggers reject UPDATE and DELETE on ``events``: the log is an audit trail.
 - Tasks with a ``key`` (for example ``gh:issue:12``) are idempotent: adding the
   same key twice returns the existing task.
+- A *goal* is one request from the human ("add dark mode"). The planner splits it
+  into tasks, which point back at the goal and may depend on each other.
 """
 
 from __future__ import annotations
@@ -21,7 +23,7 @@ from typing import Any
 
 from kiln.state.machine import PARKED, InvalidTransition, Size, TaskState, check_transition
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 _SCHEMA = """
 CREATE TABLE tasks (
@@ -51,6 +53,24 @@ CREATE TRIGGER events_no_delete BEFORE DELETE ON events
     BEGIN SELECT RAISE(ABORT, 'events are append-only'); END;
 """
 
+# Each entry upgrades the schema from version N to N + 1.
+_MIGRATIONS: dict[int, str] = {
+    1: """
+CREATE TABLE goals (
+    id         INTEGER PRIMARY KEY,
+    text       TEXT NOT NULL,
+    state      TEXT NOT NULL,
+    summary    TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+ALTER TABLE tasks ADD COLUMN goal_id INTEGER REFERENCES goals(id);
+ALTER TABLE tasks ADD COLUMN depends_on TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE tasks ADD COLUMN position INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX tasks_goal ON tasks(goal_id, position);
+""",
+}
+
 
 def now() -> str:
     return datetime.now(UTC).isoformat(timespec="milliseconds")
@@ -67,6 +87,9 @@ class Task:
     parked_from: TaskState | None
     created_at: str
     updated_at: str
+    goal_id: int | None = None
+    depends_on: tuple[int, ...] = ()
+    position: int = 0
 
     @classmethod
     def from_row(cls, r: sqlite3.Row) -> Task:
@@ -80,7 +103,20 @@ class Task:
             parked_from=TaskState(r["parked_from"]) if r["parked_from"] else None,
             created_at=r["created_at"],
             updated_at=r["updated_at"],
+            goal_id=r["goal_id"],
+            depends_on=tuple(json.loads(r["depends_on"] or "[]")),
+            position=r["position"],
         )
+
+
+@dataclass(frozen=True)
+class Goal:
+    id: int
+    text: str
+    state: str  # planning | running | done | stopped
+    summary: str
+    created_at: str
+    updated_at: str
 
 
 @dataclass(frozen=True)
@@ -134,15 +170,21 @@ class Store:
         version = self._db.execute("PRAGMA user_version").fetchone()[0]
         if version == SCHEMA_VERSION:
             return
-        if version != 0:
+        if version > SCHEMA_VERSION:
             raise RuntimeError(
                 f"{self.path}: schema version {version} is newer than this Kiln "
                 f"({SCHEMA_VERSION}); upgrade Kiln"
             )
         with self._tx() as db:
             # Not executescript(): it commits on its own and would break the transaction.
-            for stmt in _split_sql(_SCHEMA):
-                db.execute(stmt)
+            if version == 0:
+                for stmt in _split_sql(_SCHEMA):
+                    db.execute(stmt)
+                version = 1
+            while version < SCHEMA_VERSION:
+                for stmt in _split_sql(_MIGRATIONS[version]):
+                    db.execute(stmt)
+                version += 1
             db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
 
     # -- events ---------------------------------------------------------------
@@ -202,6 +244,9 @@ class Store:
         size: Size = Size.SMALL,
         key: str | None = None,
         actor: str = "human",
+        goal_id: int | None = None,
+        depends_on: tuple[int, ...] = (),
+        position: int = 0,
     ) -> Task:
         title = title.strip()
         if not title:
@@ -213,14 +258,20 @@ class Store:
                     return Task.from_row(row)
             ts = now()
             cur = db.execute(
-                "INSERT INTO tasks (key, title, body, size, state, created_at, updated_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (key, title, body, size.value, TaskState.PROPOSED.value, ts, ts),
-            )
+                "INSERT INTO tasks (key, title, body, size, state, created_at, updated_at, "
+                "goal_id, depends_on, position) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (key, title, body, size.value, TaskState.PROPOSED.value, ts, ts,
+                 goal_id, json.dumps(list(depends_on)), position),
+            )  # fmt: skip
             task_id = _rowid(cur)
             self._insert_event(
-                db, "task.created", actor, {"title": title, "size": size.value, "key": key}, task_id
-            )
+                db,
+                "task.created",
+                actor,
+                {"title": title, "size": size.value, "key": key, "goal_id": goal_id,
+                 "depends_on": list(depends_on)},
+                task_id,
+            )  # fmt: skip
             row = db.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
         return Task.from_row(row)
 
@@ -230,10 +281,71 @@ class Store:
             raise UnknownTask(task_id)
         return Task.from_row(row)
 
-    def tasks(self, states: set[TaskState] | None = None) -> list[Task]:
-        rows = self._db.execute("SELECT * FROM tasks ORDER BY id").fetchall()
+    def tasks(
+        self, states: set[TaskState] | None = None, *, goal_id: int | None = None
+    ) -> list[Task]:
+        if goal_id is None:
+            rows = self._db.execute("SELECT * FROM tasks ORDER BY id").fetchall()
+        else:
+            rows = self._db.execute(
+                "SELECT * FROM tasks WHERE goal_id = ? ORDER BY position, id", (goal_id,)
+            ).fetchall()
         out = [Task.from_row(r) for r in rows]
         return [t for t in out if states is None or t.state in states]
+
+    # -- goals ----------------------------------------------------------------
+
+    def add_goal(self, text: str, *, actor: str = "human") -> Goal:
+        text = text.strip()
+        if not text:
+            raise ValueError("a goal needs some text")
+        with self._tx() as db:
+            ts = now()
+            cur = db.execute(
+                "INSERT INTO goals (text, state, created_at, updated_at) VALUES (?, ?, ?, ?)",
+                (text, "planning", ts, ts),
+            )
+            goal_id = _rowid(cur)
+            self._insert_event(db, "goal.created", actor, {"goal_id": goal_id, "text": text}, None)
+        return self.goal(goal_id)
+
+    def goal(self, goal_id: int) -> Goal:
+        row = self._db.execute("SELECT * FROM goals WHERE id = ?", (goal_id,)).fetchone()
+        if row is None:
+            raise UnknownTask(f"goal {goal_id}")
+        return Goal(**{k: row[k] for k in row.keys()})  # noqa: SIM118 - sqlite3.Row
+
+    def goals(self) -> list[Goal]:
+        rows = self._db.execute("SELECT * FROM goals ORDER BY id").fetchall()
+        return [Goal(**{k: r[k] for k in r.keys()}) for r in rows]  # noqa: SIM118
+
+    def latest_goal(self) -> Goal | None:
+        row = self._db.execute("SELECT id FROM goals ORDER BY id DESC LIMIT 1").fetchone()
+        return self.goal(row["id"]) if row else None
+
+    def set_goal(
+        self, goal_id: int, state: str, *, summary: str | None = None, actor: str = "kiln"
+    ) -> Goal:
+        with self._tx() as db:
+            db.execute(
+                "UPDATE goals SET state = ?, summary = COALESCE(?, summary), updated_at = ? "
+                "WHERE id = ?",
+                (state, summary, now(), goal_id),
+            )
+            self._insert_event(db, "goal.state", actor, {"goal_id": goal_id, "state": state}, None)
+        return self.goal(goal_id)
+
+    def events_after(self, after_id: int, *, kinds: tuple[str, ...] = ()) -> list[Event]:
+        sql = "SELECT * FROM events WHERE id > ?"
+        args: list[object] = [after_id]
+        if kinds:
+            sql += f" AND kind IN ({','.join('?' * len(kinds))})"
+            args += list(kinds)
+        rows = self._db.execute(sql + " ORDER BY id", args).fetchall()
+        return [
+            Event(r["id"], r["ts"], r["task_id"], r["kind"], r["actor"], json.loads(r["data"]))
+            for r in rows
+        ]
 
     def transition(
         self,

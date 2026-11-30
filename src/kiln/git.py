@@ -85,3 +85,18 @@ def commit_all(worktree: Path, message: str) -> str:
         "commit", "--quiet", "--no-verify", "-m", message,
     )  # fmt: skip
     return git(worktree, "rev-parse", "HEAD")
+
+
+def diff_names(worktree: Path, base: str) -> list[str]:
+    out = git(worktree, "diff", "--name-only", f"{base}..HEAD")
+    return [line for line in out.splitlines() if line]
+
+
+def diff(worktree: Path, base: str) -> str:
+    return git(worktree, "diff", "--no-color", "--no-ext-diff", f"{base}..HEAD")
+
+
+def add_detached_worktree(repo: Path, path: Path, ref: str) -> None:
+    """A read-only-ish snapshot of ``ref`` (no branch), e.g. for the planner."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    git(repo, "worktree", "add", "--quiet", "--detach", str(path), ref)

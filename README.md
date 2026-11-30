@@ -9,7 +9,7 @@ Kiln plans, writes tests, codes, reviews and prepares pull requests with LLM cod
 - **Real gates.** Tests are written from the spec before code, a reviewer from a different vendor checks the work, and placeholder CI that only runs `echo` is detected (in progress).
 - **Safe defaults.** Autonomy level **L1**: Kiln prepares PRs, and you merge.
 
-> **Status: pre-alpha (Phase 0).** `kiln run` takes a small task to a checked, local branch. Not built yet: pushing and opening a PR on GitHub, the planner and test-writer (for feature-size tasks), and the reviewer. See [PLAN.md](PLAN.md) for the roadmap.
+> **Status: pre-alpha.** `kiln go "<goal>"` plans a goal and works through it automatically (planner, coder, checks, reviewer, fixer) into local branches, and `kiln watch` shows it live. Not built yet: pushing and opening PRs on GitHub, the test-writer, and Codex support. See [PLAN.md](PLAN.md) for the roadmap.
 
 ## Install
 
@@ -34,7 +34,30 @@ kiln ask "What does this repo do?"   # read-only agent call: Read/Grep/Glob only
 kiln storage                    # disk used by the log and transcripts
 ```
 
-## Run a task
+## Give it a goal
+
+```bash
+kiln go "Add multiply and divide to calc.py with tests; divide raises ValueError on zero"
+```
+
+Kiln shows a live board while it works. In another terminal, `kiln watch` shows the same view. Every hand-off is automatic, and Kiln's code (not an agent) decides what runs next:
+
+```
+planner ─► tasks #2, #3 (in order, with dependencies; "needs money/a human" items set aside)
+  #2: coder ─► checks ─► reviewer ─► merge_ready
+  #3: coder ─► checks ✗ ─► fixer ─► checks ─► reviewer ─► merge_ready      (builds on #2)
+summary: 2 of 2 ready · $0.26 · merge kiln/task-3 (contains #2 and #3)
+```
+
+- **Planner:** reads a clean snapshot of the code (no untracked files such as `.env`) and splits the goal into small tasks.
+- **Coder:** makes each change in the sandbox.
+- **Checks:** Kiln runs your `checks` itself.
+- **Reviewer:** reads the task and the diff, read-only.
+- **Fixer:** gets the failing check output or the review findings and tries again, up to `max_fix_rounds` times.
+- **Stacking:** each task builds on the last ready one, so merging the top branch brings in all of them.
+- **Stopping:** the run stops at `budget.per_run_usd`. Ctrl-C stops after the current step.
+
+## Run a single task
 
 Tell Kiln how to check your project by adding the commands to `kiln.yaml`:
 
