@@ -24,6 +24,7 @@ from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen, Screen
 from textual.widgets import (
     Button,
+    Checkbox,
     DataTable,
     Footer,
     Header,
@@ -57,6 +58,7 @@ STATUS_ICON = {
     "stopped": ("■", "bold yellow"),
     "failed": ("✗", "bold red"),
     "paused": ("⏸", "bold yellow"),
+    "asking": ("?", "bold yellow"),
 }
 JOB_STYLE = {
     "done": "green",
@@ -484,7 +486,9 @@ class StageCard(Static):
         icon, style = STATUS_ICON.get(v.status, ("?", ""))
         for cls in ("running", "done", "failed", "paused", "sent"):
             self.remove_class(cls)
-        self.add_class({"sent back": "sent", "stopped": "paused"}.get(v.status, v.status))
+        self.add_class(
+            {"sent back": "sent", "stopped": "paused", "asking": "paused"}.get(v.status, v.status)
+        )
         parts: list[RenderableType] = []
         head = Text.assemble((f"{icon} {v.status}", style))
         if v.status == "running" and v.started:
@@ -526,6 +530,8 @@ class RunScreen(Screen[None]):
         self.stop_event = threading.Event()
         self.outcome: JobOutcome | None = None
         self.awaiting = False
+        self.asking = False
+        self.offered_hosts: list[str] = []
         self.logged = 0
 
     def compose(self) -> ComposeResult:
@@ -538,6 +544,7 @@ class RunScreen(Screen[None]):
             yield Static(id="approval-title")
             with VerticalScroll(id="proposal"):
                 yield Markdown(id="proposal-md")
+            yield Vertical(id="hosts-box")
             yield Input(
                 placeholder="Optional: a note for the next agents, then Enter to approve", id="note"
             )
@@ -633,35 +640,55 @@ class RunScreen(Screen[None]):
 
     def ask(self, stage: Stage, result: StageResult) -> None:
         self.awaiting = True
+        self.asking = result.asking
+        self.offered_hosts = list(result.blocked_hosts) if result.asking else []
         box = self.query_one("#approval")
         box.remove_class("hidden")
-        self.query_one("#approval-title", Static).update(
-            Text.assemble(
-                ("⏸ The ", "bold yellow"),
-                (stage.title, "bold"),
+        title = self.query_one("#approval-title", Static)
+        note = self.query_one("#note", Input)
+        approve = self.query_one("#approve", Button)
+        if result.asking:
+            title.update(Text.assemble(
+                ("❓ The ", "bold yellow"), (stage.title, "bold"),
+                (" needs your input before it can go on.", "bold yellow"),
+                "\n", (result.summary, "")))  # fmt: skip
+            note.placeholder = "Type your answer, then Enter (it goes back to the same agent)"
+            approve.label = "Send answer  ▶  (Enter)"
+        else:
+            title.update(Text.assemble(
+                ("⏸ The ", "bold yellow"), (stage.title, "bold"),
                 (" is done. Go ahead with the next agents?", "bold yellow"),
-                "\n",
-                (result.summary, ""),
-            )
-        )
+                "\n", (result.summary, "")))  # fmt: skip
+            note.placeholder = "Optional: a note for the next agents, then Enter to approve"
+            approve.label = "Approve  ▶  (Enter / ctrl+a)"
+        hosts_box = self.query_one("#hosts-box", Vertical)
+        hosts_box.remove_children()
+        for n, host in enumerate(self.offered_hosts):
+            hosts_box.mount(Checkbox(
+                f"Allow {host} (the agent tried to reach it and was blocked); saved for this "
+                "project", value=False, id=f"host-{n}"))  # fmt: skip
         self.query_one("#proposal-md", Markdown).update(result.details or "_(no details)_")
-        self.query_one("#note", Input).focus()
+        note.focus()
         self.refresh_bindings()
         self.app.bell()
-        notify.desktop(
-            f"Kiln: {self.wf.title} is waiting for you",
-            f"The {stage.title} is done: {result.summary}",
-            urgent=True,
-        )
+        what = "has a question" if result.asking else "is done"
+        notify.desktop(f"Kiln: {self.wf.title} is waiting for you",
+                       f"The {stage.title} {what}: {result.summary}", urgent=True)  # fmt: skip
 
     def answer(self, approve: bool) -> None:
         if not self.awaiting:
             return
-        self.awaiting = False
         note = self.query_one("#note", Input).value
+        allow = [h for n, h in enumerate(self.offered_hosts)
+                 if self.query_one(f"#host-{n}", Checkbox).value]  # fmt: skip
+        if approve and getattr(self, "asking", False) and not note.strip() and not allow:
+            self.notify("Type an answer (or tick a website to allow), or press Stop.",
+                        severity="warning")  # fmt: skip
+            return
+        self.awaiting = False
         self.query_one("#approval").add_class("hidden")
         self.query_one("#note", Input).value = ""
-        self.decisions.put(Decision(approve=approve, note=note))
+        self.decisions.put(Decision(approve=approve, note=note, allow_hosts=allow))
         self.refresh_bindings()
 
     @on(Input.Submitted, "#note")

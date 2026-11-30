@@ -22,11 +22,14 @@ stages:
         in a few sentences: what to change, and what test would catch it.
       - If it isn't a bug (expected behaviour, user error, a different system),
         say why, in words the client would understand.
-      - If the report is too vague to decide, say exactly what information is missing.
+      - If the report is too vague to decide, answer "unclear" and ask the human
+        for exactly what you need, as a short numbered list of questions in your
+        details. Kiln shows them to the human and runs you again with the answers.
+      - If you needed a website the sandbox blocked, say which one and why.
     verdicts:
       valid: next
       invalid: stop
-      unclear: stop
+      unclear: ask
 
   - id: fixer
     title: Fixer
@@ -41,9 +44,11 @@ stages:
       - Add a test that fails without your fix and passes with it.
       - Run the relevant tests.
       If you were sent back by the reviewer, address every point it raised.
+      If you can't finish without a decision or information from the human, answer
+      "blocked" and ask your questions as a short numbered list.
     verdicts:
       done: next
-      blocked: stop
+      blocked: ask
 
   - id: reviewer
     title: Reviewer

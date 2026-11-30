@@ -22,7 +22,8 @@ class StageView:
     internet: bool
     pause_after: bool
     access: str
-    status: str = "waiting"  # waiting | running | done | sent back | stopped | failed | paused
+    # waiting | running | done | sent back | stopped | failed | paused | asking
+    status: str = "waiting"
     verdict: str | None = None
     summary: str = ""
     details: str = ""
@@ -124,6 +125,20 @@ class JobView:
         elif e.kind == "stage.pause" and stage:
             stage.status = "paused"
             self._say(e, f"waiting for you: approve the {stage.title}'s result", "bold yellow")
+        elif e.kind == "stage.ask" and stage:
+            stage.status = "asking"
+            hosts = d.get("blocked_hosts") or []
+            extra = f" (it was blocked from {', '.join(hosts)})" if hosts else ""
+            self._say(e, f"the {stage.title} needs your input{extra}", "bold yellow")
+        elif e.kind == "stage.answer" and stage:
+            if not d.get("approve"):
+                self._say(e, "you stopped the job", "bold")
+            else:
+                stage.status = "running"
+                said = f": {str(d.get('note'))[:120]}" if d.get("note") else ""
+                self._say(e, f"you answered{said}", "bold")
+        elif e.kind == "sandbox.allowed":
+            self._say(e, f"allowed from now on: {', '.join(d.get('hosts') or [])}", "bold")
         elif e.kind == "stage.decision" and stage:
             stage.status = "done"
             if d.get("note"):

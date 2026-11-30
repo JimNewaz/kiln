@@ -7,6 +7,8 @@ decides what happens next:
     next          go to the next stage (or finish after the last one)
     done          finish the job here, successfully (e.g. "no security issues")
     stop          end the job here without finishing it, and tell the human why
+    ask           ask the human: show the agent's questions, take their answer (and any
+                  websites they allow), then run the same agent again (up to 3 times)
     back:<id>     send the work back to stage <id> (with this stage's feedback),
                   up to ``max_rounds`` times
 
@@ -66,9 +68,9 @@ class Stage(_Strict):
         for verdict, action in self.verdicts.items():
             if not _ID.match(verdict):
                 raise ValueError(f"stage {self.id!r}: bad verdict name {verdict!r}")
-            if action not in ("next", "done", "stop") and not action.startswith("back:"):
+            if action not in ("next", "done", "stop", "ask") and not action.startswith("back:"):
                 raise ValueError(
-                    f"stage {self.id!r}: {verdict} -> {action!r} isn't next/done/stop/back:<id>"
+                    f"stage {self.id!r}: {verdict} -> {action!r} isn't next/done/stop/ask/back:<id>"
                 )
         return self
 

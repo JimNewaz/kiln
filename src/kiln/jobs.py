@@ -59,12 +59,42 @@ class StageResult:
     error: str | None = None
     cost_usd: float = 0.0
     round: int = 0
+    # Websites the agent tried to reach that the sandbox blocked (not yet allowed).
+    blocked_hosts: list[str] = field(default_factory=list)
+    # Set when Kiln is asking the human (the agent needs information), not approving.
+    asking: bool = False
 
 
 @dataclass
 class Decision:
-    approve: bool
-    note: str = ""
+    approve: bool  # go on (False: stop the job)
+    note: str = ""  # a note for the next agents, or the answer to the agent's questions
+    allow_hosts: list[str] = field(default_factory=list)  # websites to allow from now on
+
+
+MAX_ASKS = 3
+# Background traffic from the tools themselves; never worth asking the human about.
+_NOISE = ("anthropic.com", "datadoghq.com", "statsig", "sentry.io", "registry.npmjs.org",
+          "npmjs.com")  # fmt: skip
+
+
+def blocked_hosts(denied: list[str], allowed: list[str]) -> list[str]:
+    """Hosts from the proxy's denial log worth asking about: deduplicated, no noise."""
+    from kiln.sandbox.proxy import Allowlist
+
+    allow = Allowlist(allowed)
+    out: list[str] = []
+    for entry in denied:
+        if "(not on allowlist)" not in entry:
+            continue
+        target = entry.split(" ", 1)[0]
+        host, _, port = target.rpartition(":")
+        if not host or any(n in host for n in _NOISE) or host in out:
+            continue
+        if port.isdigit() and allow.match(host, int(port)):
+            continue
+        out.append(host if port == "443" else target)
+    return out
 
 
 # Asked when a stage marked pause_after finishes with "next". Blocks until the
@@ -293,6 +323,7 @@ def run_job(
     notes: list[str] = []
     feedback: dict[str, str] = {}
     rounds: dict[str, int] = {}
+    asks: dict[str, int] = {}
     committed = False
     i = 0
     try:
@@ -392,6 +423,36 @@ def run_job(
                 git.discard_changes(worktree)
 
             action = stage.action(result.verdict or "")
+            # The agent needs the human: it asked a question, or it gave up while a website
+            # it needed was blocked. Ask, then run the same agent again with the answer.
+            wants_human = action == "ask" or (action == "stop" and bool(result.blocked_hosts))
+            if wants_human and decide is not None:
+                asked = asks.get(stage.id, 0)
+                if asked >= MAX_ASKS:
+                    raise _Stop(
+                        "stopped",
+                        f"{stage.title} still needs more after {asked} answer(s): {result.summary}",
+                    )
+                result.asking = True
+                decision = _pause(store, job, stage, result, decide, asking=True)
+                if not decision.approve:
+                    raise _Stop("stopped", f"you stopped it at the {stage.title}'s question")
+                allowed = [h for h in decision.allow_hosts if h in result.blocked_hosts]
+                if allowed:
+                    conf = _allow_hosts(conf, paths, store, job, allowed)
+                answer = decision.note.strip()
+                if answer:
+                    notes.append(f"Answer to the {stage.title}: {answer}")
+                feedback[stage.id] = (
+                    f"Last time you said:\n{result.summary}\n\n{result.details}\n\n"
+                    f"The human's answer: {answer or '(no answer)'}"
+                    + (f"\nThey allowed these websites, so you can reach them now: "
+                       f"{', '.join(allowed)}" if allowed else "")
+                )  # fmt: skip
+                asks[stage.id] = asked + 1
+                continue
+            if action == "ask":  # nobody to ask (not interactive)
+                raise _Stop("stopped", f"{stage.title} needs more information: {result.summary}")
             if action == "next" and stage.pause_after and i + 1 < len(stages):
                 decision = _pause(store, job, stage, result, decide)
                 if not decision.approve:
@@ -519,6 +580,7 @@ def _run_stage(
         error=agent.error,
         cost_usd=agent.cost_usd,
         round=round_no,
+        blocked_hosts=blocked_hosts(agent.network_denied, conf.sandbox.allow_hosts),
     )
     if agent.ok:
         try:
@@ -549,20 +611,50 @@ def _run_stage(
     return result
 
 
+def _allow_hosts(
+    conf: KilnConfig, paths: RepoPaths, store: Store, job: Job, hosts: list[str]
+) -> KilnConfig:
+    """Allow websites for this job and save them for the project (kiln.yaml)."""
+    from kiln import config as cfgmod
+
+    def add(c: KilnConfig) -> KilnConfig:
+        merged = [*c.sandbox.allow_hosts, *[h for h in hosts if h not in c.sandbox.allow_hosts]]
+        sandbox = cfgmod.SandboxConfig.model_validate(
+            {**c.sandbox.model_dump(), "allow_hosts": merged}
+        )
+        return c.model_copy(update={"sandbox": sandbox})
+
+    try:
+        paths.config.write_text(cfgmod.dump(add(cfgmod.load(paths.config))))
+    except (OSError, cfgmod.ConfigError) as e:
+        store.record("stage.note", actor=ACTOR, data={
+            "job_id": job.id, "note": f"couldn't save the allowed websites: {e}"})  # fmt: skip
+    store.record("sandbox.allowed", actor="human", data={"job_id": job.id, "hosts": hosts})
+    return add(conf)
+
+
 def _pause(
-    store: Store, job: Job, stage: Stage, result: StageResult, decide: Decide | None
+    store: Store,
+    job: Job,
+    stage: Stage,
+    result: StageResult,
+    decide: Decide | None,
+    *,
+    asking: bool = False,
 ) -> Decision:
     store.update_job(job.id, state="paused", stage=stage.id)
-    store.record("stage.pause", actor=ACTOR, data={"job_id": job.id, "stage": stage.id})
+    store.record("stage.ask" if asking else "stage.pause", actor=ACTOR, data={
+        "job_id": job.id, "stage": stage.id, "blocked_hosts": result.blocked_hosts})  # fmt: skip
     decision = decide(job, stage, result) if decide else Decision(approve=True)
     store.record(
-        "stage.decision",
+        "stage.answer" if asking else "stage.decision",
         actor="human",
         data={
             "job_id": job.id,
             "stage": stage.id,
             "approve": decision.approve,
             "note": decision.note[:2000],
+            "allow_hosts": decision.allow_hosts,
         },
     )
     store.update_job(job.id, state="running")
