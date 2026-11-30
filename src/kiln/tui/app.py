@@ -45,6 +45,7 @@ from kiln.jobs import Decision, JobOutcome, StageResult, run_job
 from kiln.jobview import JobView, StageView
 from kiln.paths import RepoPaths
 from kiln.project import suggest_checks, uncommitted
+from kiln.router import Route, route
 from kiln.state import Job, Store
 from kiln.workflow import Stage, Workflow
 
@@ -111,6 +112,7 @@ class KilnApp(App[None]):
     .question { text-style: bold; margin: 1 0 0 0; }
     .section { color: $text-muted; margin: 1 0 0 0; }
     #menu { height: auto; max-height: 16; border: round $accent; }
+    #ask { margin: 0 0 0 0; border: tall $accent; }
     #recent { height: auto; max-height: 10; }
     #input-box { padding: 1 2; }
     #lineup { border: round $panel; padding: 0 1; margin: 1 0; height: auto; }
@@ -176,8 +178,8 @@ class KilnApp(App[None]):
 
 class HomeScreen(Screen[None]):
     BINDINGS: ClassVar[list[BindingType]] = [
-        Binding("q", "app.quit", "Quit"),
-        Binding("c", "use_checks", "Use suggested checks"),
+        Binding("ctrl+q", "app.quit", "Quit", priority=True),
+        Binding("ctrl+k", "use_checks", "Use suggested checks", priority=True),
     ]
 
     def compose(self) -> ComposeResult:
@@ -187,6 +189,12 @@ class HomeScreen(Screen[None]):
             yield Static(id="checks-note", classes="note")
             yield Static(id="budget-note", classes="note")
             yield Label("What do you want to do?", classes="question")
+            yield Input(
+                placeholder="✎ Type it in your own words and press Enter "
+                "(or ↓ to pick from the list)",
+                id="ask",
+            )
+            yield Static(id="ask-status", classes="hint")
             yield OptionList(id="menu")
             yield Label("Recent jobs  (Enter to open)", classes="section")
             yield DataTable(id="recent", cursor_type="row", zebra_stripes=True)
@@ -216,7 +224,60 @@ class HomeScreen(Screen[None]):
         self.refresh_recent()
         self.refresh_checks_note()
         menu.highlighted = 0
-        menu.focus()
+        self.query_one("#ask", Input).focus()
+
+    def on_key(self, event: Any) -> None:
+        ask = self.query_one("#ask", Input)
+        menu = self.query_one("#menu", OptionList)
+        if event.key == "down" and ask.has_focus:
+            menu.focus()
+            event.stop()
+        elif event.key == "up" and menu.has_focus and menu.highlighted in (0, None):
+            ask.focus()
+            event.stop()
+
+    @on(Input.Submitted, "#ask")
+    def typed(self, event: Input.Submitted) -> None:
+        text = event.value.strip()
+        if not text:
+            self.query_one("#menu", OptionList).focus()
+            return
+        self.query_one("#ask-status", Static).update(
+            Text("Reading your request to pick the right team...", style="yellow")
+        )
+        self.query_one("#ask", Input).disabled = True
+        self.pick_workflow(text)
+
+    @work(thread=True, exclusive=True)
+    def pick_workflow(self, text: str) -> None:
+        app = kiln_app(self)
+        from kiln.adapters import get_adapter
+        from kiln.jobs import make_sandbox
+
+        try:
+            with Store(app.paths.db) as store:
+                picked = route(text, app.workflows(), store=store, paths=app.paths,
+                               conf=app.conf, adapter=get_adapter("claude",
+                               sandbox=make_sandbox(app.conf)))  # fmt: skip
+        except Exception as e:  # never strand the user on the home screen
+            app.call_from_thread(self._picked_failed, str(e))
+            return
+        app.call_from_thread(self._picked, text, picked)
+
+    def _picked(self, text: str, picked: Route) -> None:
+        app = kiln_app(self)
+        ask = self.query_one("#ask", Input)
+        ask.disabled = False
+        ask.value = ""
+        self.query_one("#ask-status", Static).update("")
+        app.push_screen(InputScreen(wfmod.load(picked.workflow, app.paths.root), prefill=text,
+                                    picked=picked))  # fmt: skip
+
+    def _picked_failed(self, error: str) -> None:
+        self.query_one("#ask", Input).disabled = False
+        self.query_one("#ask-status", Static).update(
+            Text(f"Couldn't read that ({error[:120]}). Pick from the list instead.", style="red")
+        )
 
     def on_screen_resume(self) -> None:
         self.refresh_recent()
@@ -240,9 +301,12 @@ class HomeScreen(Screen[None]):
             note.update(
                 Text.assemble(
                     ("⚠ No checks set, so Kiln can't prove a change works. ", "bold yellow"),
-                    "Suggested from your project: ",
+                    "\n   Suggested from your project: ",
                     (" · ".join(self.suggested), "bold"),
-                    ("\n   Press c to use them (change them any time in Set up agents).", "yellow"),
+                    (
+                        "\n   Press ctrl+k to use them (change them later in Set up agents).",
+                        "yellow",
+                    ),
                 )
             )
         else:
@@ -309,14 +373,25 @@ class InputScreen(Screen[None]):
         Binding("escape", "app.pop_screen", "Back"),
     ]
 
-    def __init__(self, wf: Workflow) -> None:
+    def __init__(self, wf: Workflow, prefill: str = "", picked: Route | None = None) -> None:
         super().__init__()
         self.wf = wf
+        self.prefill = prefill
+        self.picked = picked
 
     def compose(self) -> ComposeResult:
         yield Header()
         with Vertical(id="input-box"):
             yield Static(Text(f"{self.wf.icon}  {self.wf.title}", style="bold"))
+            if self.picked is not None:
+                yield Static(
+                    Text.assemble(
+                        ("Kiln picked this ", "green"),
+                        (f"because {self.picked.why}. ", ""),
+                        ("Not right? Press esc and choose another.", "dim"),
+                    ),
+                    classes="note",
+                )
             yield Static(Text(self.wf.description, style="dim"))
             yield Static(lineup(self.wf), id="lineup")
             dirty = uncommitted(kiln_app(self).paths.root)
@@ -356,9 +431,18 @@ class InputScreen(Screen[None]):
                     branches.add_option(Option(b, id=b))
             if branches.option_count:
                 branches.highlighted = 0
+                wanted = self.picked.branch if self.picked else None
+                for i in range(branches.option_count):
+                    if branches.get_option_at_index(i).id == wanted:
+                        branches.highlighted = i
             branches.focus()
         else:
-            self.query_one("#request", TextArea).focus()
+            area = self.query_one("#request", TextArea)
+            if self.prefill:
+                area.text = self.prefill
+                self.query_one("#start", Button).focus()
+            else:
+                area.focus()
 
     @on(Button.Pressed, "#back")
     def back(self) -> None:
