@@ -24,7 +24,24 @@ if mode == "version":
     print("9.9.9 (Fake Claude)")
     sys.exit(0)
 
-emit({"type": "system", "subtype": "init", "session_id": "sess-1"})
+# Shapes below follow a real `claude -p --output-format stream-json` run (v2.1.332).
+leak = mode == "leak"
+if leak:
+    emit({"type": "system", "subtype": "hook_started"})
+    emit({"type": "system", "subtype": "hook_response"})
+emit(
+    {
+        "type": "system",
+        "subtype": "init",
+        "session_id": "sess-1",
+        "model": "claude-opus-5-5",
+        "plugins": [{"name": "some-plugin"}] if leak else [],
+        "mcp_servers": [{"name": "claude.ai Gmail", "status": "connected"}] if leak else [],
+        "skills": ["a", "b"] if leak else [],
+        "slash_commands": [],
+        "tools": ["Read", "Grep", "Glob"],
+    }
+)
 emit(
     {
         "type": "assistant",
@@ -46,6 +63,8 @@ result = {
     "result": f"answer to: {prompt}",
     "session_id": "sess-1",
     "total_cost_usd": 0.0123,
+    "num_turns": 3,
+    "permission_denials": [{"tool_name": "Bash"}],
     "usage": {
         "input_tokens": 100,
         "cache_read_input_tokens": 50,
@@ -54,7 +73,7 @@ result = {
     },
 }
 
-if mode == "success":
+if mode in ("success", "leak"):
     emit(result)
 elif mode == "structured":
     emit({**result, "structured_output": {"tasks": 3}})

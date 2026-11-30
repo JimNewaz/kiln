@@ -26,6 +26,17 @@ def test_argv_enforces_safety(tmp_path: Path) -> None:
     assert argv[argv.index("--disallowed-tools") + 1] == "Bash"
     assert "--no-session-persistence" in argv
     assert "what is this repo?" not in argv  # prompt goes on stdin
+    # Isolated by default: none of the user's plugins, hooks, MCP connectors or skills.
+    assert {"--safe-mode", "--strict-mcp-config", "--disable-slash-commands"} <= set(argv)
+    assert "--tools" not in argv  # agent default unless a tool set is given
+
+
+def test_tool_set_and_opt_out_of_isolation(tmp_path: Path) -> None:
+    argv = ClaudeAdapter("claude").build_argv(
+        _req(tmp_path, tools=("Read", "Glob"), isolated=False)
+    )
+    assert argv[argv.index("--tools") + 1] == "Read,Glob"
+    assert "--safe-mode" not in argv
 
 
 def test_success_parses_result(
@@ -43,6 +54,9 @@ def test_success_parses_result(
     assert r.output_tokens == 20
     assert r.session_id == "sess-1"
     assert r.tool_calls == {"Read": 1, "Grep": 1}
+    assert r.num_turns == 3
+    assert r.permission_denials == 1
+    assert r.inherited == {"plugins": 0, "mcp_servers": 0, "skills": 0, "slash_commands": 0}
     assert [e["type"] for e in seen] == ["system", "assistant", "result"]
     assert json.loads(record.read_text())["stdin"] == "what is this repo?"
     assert r.transcript is not None and "not json at all" in r.transcript.read_text()
@@ -101,3 +115,22 @@ def test_missing_binary(tmp_path: Path) -> None:
     assert r.error is not None and "could not start" in r.error
     ok, _ = ClaudeAdapter(str(tmp_path / "no-such-claude")).available()
     assert not ok
+
+
+def test_isolation_leak_fails_the_run(
+    fake_claude: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "leak")
+    r = ClaudeAdapter().run(_req(tmp_path))
+    assert not r.ok
+    assert r.error is not None and "isolation leak" in r.error
+    assert r.inherited["mcp_servers"] == 1
+    assert r.inherited["hooks"] == 1
+
+
+def test_leak_tolerated_when_not_isolated(
+    fake_claude: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "leak")
+    r = ClaudeAdapter().run(_req(tmp_path, isolated=False))
+    assert r.ok, r.error
