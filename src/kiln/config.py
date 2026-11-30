@@ -88,8 +88,10 @@ def _default_roles() -> dict[str, RoleConfig]:
         "planner": RoleConfig(agent="claude", model="opus", effort="high"),
         "test_writer": RoleConfig(agent="claude", model="sonnet", effort="high"),
         "coder": RoleConfig(agent="claude", model="opus", effort="high"),
-        # A different vendor from the coder, so the review doesn't share its blind spots.
-        "reviewer": RoleConfig(agent="codex", model="default", effort="high"),
+        # Ideally a different vendor from the coder (agent: codex) so the review doesn't
+        # share its blind spots. Codex support is coming; until then, a fresh Claude
+        # session that sees only the task and the diff.
+        "reviewer": RoleConfig(agent="claude", model="opus", effort="high"),
     }
 
 
@@ -111,6 +113,11 @@ class KilnConfig(_Strict):
     # the agent's word. Without any, a change can't be verified and needs a human.
     checks: list[str] = Field(default_factory=list)
     check_timeout_s: int = Field(default=900, ge=10)
+    # How many times the fixer may retry after failed checks or a review asking
+    # for changes, before the task stops at changes_requested for a human.
+    max_fix_rounds: int = Field(default=2, ge=0, le=5)
+    # The most tasks the planner may create for one goal.
+    max_tasks_per_goal: int = Field(default=8, ge=1, le=30)
     risk: Risk = Field(default_factory=Risk)
     storage: Storage = Field(default_factory=Storage)
     sandbox: SandboxConfig = Field(default_factory=SandboxConfig)

@@ -15,7 +15,8 @@ from kiln.paths import RepoPaths, repo_id
 def test_defaults_are_safe() -> None:
     c = cfg.KilnConfig()
     assert c.autonomy == cfg.Autonomy.L1
-    assert c.roles["reviewer"].agent != c.roles["coder"].agent  # cross-vendor review
+    assert "review" in c.gates and "reviewer" in c.roles
+    assert c.max_fix_rounds >= 1
 
 
 def test_dump_round_trips(tmp_path: Path) -> None:

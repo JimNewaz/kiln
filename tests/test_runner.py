@@ -144,3 +144,69 @@ def test_git_hooks_never_run(env: tuple[Path, RepoPaths, Store], tmp_path: Path)
     out = _run(paths, store, t.id, checks=["true"])
     assert out.task.state == S.MERGE_READY
     assert not marker.exists()
+
+
+def _reviewer() -> ClaudeAdapter:
+    return ClaudeAdapter()
+
+
+def set_file(repo: Path, name: str, content: str) -> None:
+    (repo / name).write_text(content)
+    sh = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t"]
+    subprocess.run([*sh, "add", name], check=True)
+    subprocess.run([*sh, "commit", "-q", "-m", f"set {name}"], check=True)
+
+
+def test_review_approves(env: tuple[Path, RepoPaths, Store]) -> None:
+    _, paths, store = env
+    t = store.add_task("Say hello")
+    c = cfg.KilnConfig.model_validate({"sandbox": {"kind": "none"}, "checks": ["true"]})
+    out = run_task(store, paths, c, t.id, ClaudeAdapter(), NoSandbox(), reviewer=_reviewer())
+    assert out.task.state == S.MERGE_READY
+    assert out.review is not None and out.review.approved
+    assert out.fix_rounds == 0
+
+
+def test_review_changes_then_fixer_fixes(env: tuple[Path, RepoPaths, Store]) -> None:
+    repo, paths, store = env
+    set_file(repo, ".fake_review", "changes-until-fixed")
+    t = store.add_task("Say hello")
+    c = cfg.KilnConfig.model_validate({"sandbox": {"kind": "none"}, "checks": ["true"]})
+    out = run_task(store, paths, c, t.id, ClaudeAdapter(), NoSandbox(), reviewer=_reviewer())
+    assert out.task.state == S.MERGE_READY, out.reason
+    assert out.fix_rounds == 1
+    assert "fixed" in git.git(repo, "show", "kiln/task-1:HELLO.txt")
+    states = [e.data["to"] for e in store.events(task_id=t.id) if e.kind == "task.transition"]
+    assert states == [
+        "ready",
+        "coding",
+        "pr_open",
+        "verifying",
+        "changes_requested",
+        "verifying",
+        "merge_ready",
+    ]
+    log = git.git(repo, "log", "--format=%s", "main..kiln/task-1")
+    assert log.splitlines() == ["fix: Say hello (round 1)", "Say hello"]
+
+
+def test_failing_check_then_fixer_fixes(env: tuple[Path, RepoPaths, Store]) -> None:
+    _, paths, store = env
+    t = store.add_task("Say hello")
+    out = _run(paths, store, t.id, checks=["grep -q fixed HELLO.txt"])
+    assert out.task.state == S.MERGE_READY, out.reason
+    assert out.fix_rounds == 1
+
+
+def test_fix_rounds_run_out(env: tuple[Path, RepoPaths, Store]) -> None:
+    repo, paths, store = env
+    set_file(repo, ".fake_review", "changes")
+    t = store.add_task("Say hello")
+    c = cfg.KilnConfig.model_validate(
+        {"sandbox": {"kind": "none"}, "checks": ["true"], "max_fix_rounds": 2}
+    )
+    out = run_task(store, paths, c, t.id, ClaudeAdapter(), NoSandbox(), reviewer=_reviewer())
+    assert out.task.state == S.CHANGES_REQUESTED
+    assert out.fix_rounds == 2
+    assert out.reason is not None and "after 2 fix round" in out.reason
+    assert git.branch_exists(repo, "kiln/task-1")  # kept for the human to look at

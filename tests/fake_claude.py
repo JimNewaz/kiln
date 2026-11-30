@@ -1,6 +1,12 @@
 #!/usr/bin/env python3
-"""Stand-in for the ``claude`` CLI in tests. Behaviour is picked by FAKE_CLAUDE_MODE.
+"""Stand-in for the ``claude`` CLI in tests.
 
+The coder's behaviour comes from FAKE_CLAUDE_MODE, or a ``.fake_mode`` file in
+the working directory (environment variables don't reach inside the sandbox).
+It plays the planner or reviewer when Kiln's role prompt says so:
+- planner: replies with ``.fake_plan`` if present, else a two-task plan;
+- reviewer: ``.fake_review`` = "approve" (default), "changes", or
+  "changes-until-fixed" (asks for changes until HELLO.txt contains "fixed").
 It records its argv and stdin to FAKE_CLAUDE_RECORD (a JSON file) when set.
 """
 
@@ -15,9 +21,40 @@ if not mode and os.path.exists(".fake_mode"):  # lets tests pick a mode inside t
         mode = f.read().strip()
 mode = mode or "success"
 prompt = sys.stdin.read()
+system = (
+    sys.argv[sys.argv.index("--append-system-prompt") + 1]
+    if ("--append-system-prompt" in sys.argv)
+    else ""
+)
+role = next((r for r in ("planner", "reviewer") if f"You are the {r}" in system), "coder")
 if record := os.environ.get("FAKE_CLAUDE_RECORD"):
-    with open(record, "w") as f:
-        json.dump({"argv": sys.argv[1:], "stdin": prompt, "cwd": os.getcwd()}, f)
+    seen = {"argv": sys.argv[1:], "stdin": prompt, "cwd": os.getcwd(), "files": os.listdir()}
+    for path in (record, f"{record}.{role}"):
+        with open(path, "w") as f:
+            json.dump(seen, f)
+
+
+def read(name: str, default: str = "") -> str:
+    if os.path.exists(name):
+        with open(name) as fh:
+            return fh.read().strip()
+    return default
+
+
+DEFAULT_PLAN = {
+    "summary": "two steps",
+    "tasks": [
+        {"id": "t1", "title": "Say hello", "body": "Create HELLO.txt", "size": "small"},
+        {
+            "id": "t2",
+            "title": "Say it again",
+            "body": "Append to HELLO.txt",
+            "size": "trivial",
+            "depends_on": ["t1"],
+        },
+    ],
+    "needs_human": [{"title": "Buy a domain", "why": "costs money"}],
+}
 
 
 def emit(obj: object) -> None:
@@ -77,8 +114,34 @@ result = {
     },
 }
 
+if role == "planner":
+    plan = read(".fake_plan") or json.dumps(DEFAULT_PLAN)
+    result["result"] = f"Here is the plan.\n\n```json\n{plan}\n```"
+    mode = "success"
+elif role == "reviewer":
+    want = read(".fake_review", "approve")
+    if want == "changes-until-fixed":
+        want = "approve" if "fixed" in read("HELLO.txt") else "changes"
+    verdict: dict[str, object] = {"verdict": want, "summary": f"review: {want}", "findings": []}
+    if want == "changes":
+        verdict["findings"] = [
+            {
+                "severity": "major",
+                "file": "HELLO.txt",
+                "line": 1,
+                "problem": "missing the word fixed",
+                "fix": "add it",
+            }
+        ]
+    result["result"] = f"```json\n{json.dumps(verdict)}\n```"
+    mode = "success"
+elif "was sent back" in prompt:  # the fixer
+    with open("HELLO.txt", "a") as f:
+        f.write("fixed\n")
+    mode = "success"
+
 if mode == "edit":
-    with open("HELLO.txt", "w") as f:
+    with open("HELLO.txt", "a") as f:
         f.write("hello from the coder\n")
     # Junk a real run leaves behind; Kiln must not commit it.
     os.makedirs("__pycache__", exist_ok=True)

@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import json
 import shutil
+import sys
+import threading
+import time
 from pathlib import Path
 from typing import Annotated
 
@@ -11,12 +14,14 @@ import typer
 
 from kiln import __version__
 from kiln import config as cfg
-from kiln.adapters import AgentRequest, get_adapter
+from kiln.adapters import AgentAdapter, AgentRequest, get_adapter
 from kiln.blobs import BlobStore
 from kiln.paths import RepoPaths
+from kiln.pipeline import Agents, GoOutcome, go
 from kiln.runner import RunError, run_task
 from kiln.sandbox import BwrapSandbox, NoSandbox, Sandbox
 from kiln.state import InvalidTransition, Size, StaleState, Store, TaskState, UnknownTask
+from kiln.watch import Watcher
 
 app = typer.Typer(no_args_is_help=True, add_completion=False, help="Kiln: a safe software team.")
 task_app = typer.Typer(no_args_is_help=True, help="Add, list and move tasks.")
@@ -42,6 +47,19 @@ def make_sandbox(conf: cfg.KilnConfig) -> Sandbox:
     if sb.kind == "none":
         return NoSandbox()
     return BwrapSandbox(sb.allow_hosts, credentials=sb.credentials)
+
+
+def make_agent(conf: cfg.KilnConfig, role: str, sandbox: Sandbox) -> AgentAdapter:
+    agent = conf.roles[role].agent
+    try:
+        return get_adapter(agent, sandbox=sandbox)
+    except NotImplementedError:
+        typer.secho(
+            f"note: {role} uses {agent}, which isn't supported yet; using claude",
+            fg=typer.colors.YELLOW,
+            err=True,
+        )
+        return get_adapter("claude", sandbox=sandbox)
 
 
 def _fail(msg: str) -> typer.Exit:
@@ -277,11 +295,14 @@ def run(
     paths = _paths(repo)
     conf = cfg.load(paths.config)
     sandbox = make_sandbox(conf)
-    adapter = get_adapter(conf.roles["coder"].agent, sandbox=sandbox)
+    adapter = make_agent(conf, "coder", sandbox)
+    reviewer = make_agent(conf, "reviewer", sandbox)
     with Store(paths.db) as store:
         try:
             typer.echo(f"task #{task_id}: coder working in the {sandbox.name} sandbox...")
-            out = run_task(store, paths, conf, task_id, adapter, sandbox, budget_usd=budget)
+            out = run_task(
+                store, paths, conf, task_id, adapter, sandbox, reviewer=reviewer, budget_usd=budget
+            )
         except UnknownTask:
             raise _fail(f"no task #{task_id}") from None
         except RunError as e:
@@ -297,11 +318,144 @@ def run(
         typer.echo(f"check {mark}: {c.command}")
         if not c.passed:
             typer.echo(c.output_tail[-1500:])
+    if out.review is not None:
+        typer.echo(
+            f"review: {'approved' if out.review.approved else 'changes requested'}"
+            f" · {out.review.summary[:200]}"
+        )
+    if out.fix_rounds:
+        typer.echo(f"fix rounds: {out.fix_rounds}")
     color = typer.colors.GREEN if out.task.state == TaskState.MERGE_READY else typer.colors.YELLOW
-    typer.secho(f"#{out.task.id} -> {out.task.state}" + (f": {out.reason}" if out.reason else ""),
-                fg=color)  # fmt: skip
+    typer.secho(
+        f"#{out.task.id} -> {out.task.state}" + (f": {out.reason}" if out.reason else ""), fg=color
+    )
     if out.commit and out.branch and out.base:
         typer.echo(f"\nReview:  git -C {paths.root} diff {out.base[:12]}..{out.branch}")
         typer.echo(f"Merge:   git -C {paths.root} merge --squash {out.branch}")
     if out.task.state not in (TaskState.MERGE_READY, TaskState.NEEDS_HUMAN):
         raise typer.Exit(1)
+
+
+@app.command("go")
+def go_cmd(
+    goal: str,
+    plain: Annotated[
+        bool, typer.Option("--plain", help="Print lines instead of the live view.")
+    ] = False,
+    repo: RepoOpt = Path("."),
+) -> None:
+    """Plan a goal and work through it: planner, then coder, checks and reviewer per task.
+
+    Every hand-off is automatic. Results are local branches for you to review and merge.
+    """
+    from rich.console import Console
+    from rich.live import Live
+
+    paths = _paths(repo)
+    conf = cfg.load(paths.config)
+    sandbox = make_sandbox(conf)
+    ok, why = sandbox.available()
+    if not ok:
+        raise _fail(f"sandbox unavailable: {why} (see `kiln doctor`)")
+    agents = Agents(
+        planner=make_agent(conf, "planner", sandbox),
+        coder=make_agent(conf, "coder", sandbox),
+        reviewer=make_agent(conf, "reviewer", sandbox) if "review" in conf.gates else None,
+    )
+    with Store(paths.db) as store:
+        goal_row = store.add_goal(goal)
+
+    stop = threading.Event()
+    result: list[GoOutcome] = []
+    errors: list[BaseException] = []
+
+    def work() -> None:
+        try:
+            with Store(paths.db) as store:
+                result.append(
+                    go(store, paths, conf, goal, agents, sandbox, stop=stop, goal=goal_row)
+                )
+        except BaseException as e:  # surfaced in the main thread
+            errors.append(e)
+
+    worker = threading.Thread(target=work, name="kiln-go", daemon=True)
+    worker.start()
+    live = not plain and sys.stdout.isatty()
+    try:
+        with Store(paths.db) as view_store:
+            watcher = Watcher(view_store, goal_row.id)
+            if live:
+                with Live(
+                    watcher.render(), refresh_per_second=4, screen=False, console=Console()
+                ) as view:
+                    while worker.is_alive():
+                        watcher.poll()
+                        view.update(watcher.render())
+                        worker.join(0.25)
+                    watcher.poll()
+                    view.update(watcher.render())
+            else:
+                while worker.is_alive():
+                    worker.join(1.0)
+                    for line in _drain(watcher):
+                        typer.echo(line)
+                for line in _drain(watcher):
+                    typer.echo(line)
+    except KeyboardInterrupt:
+        stop.set()
+        typer.secho(
+            "\nstopping after the current step... (Ctrl-C again to quit now)",
+            fg=typer.colors.YELLOW,
+        )
+        try:
+            while worker.is_alive():
+                worker.join(0.5)
+        except KeyboardInterrupt:
+            raise typer.Exit(130) from None
+    if errors:
+        raise errors[0]
+    _print_go_summary(paths, result[0])
+
+
+def _drain(watcher: Watcher) -> list[str]:
+    watcher.poll()
+    return [t.plain for t in watcher.take_lines()]
+
+
+def _print_go_summary(paths: RepoPaths, out: GoOutcome) -> None:
+    with Store(paths.db) as store:
+        tasks = store.tasks(goal_id=out.goal.id)
+    typer.echo("")
+    typer.secho(f"goal #{out.goal.id}: {out.goal.summary}", bold=True)
+    for t in tasks:
+        color = {TaskState.MERGE_READY: typer.colors.GREEN}.get(t.state, typer.colors.YELLOW)
+        typer.secho(f"  #{t.id:<4} {t.state.value:<18} {t.title}", fg=color)
+    if out.top_branch:
+        typer.echo(f"\nReview:  git -C {paths.root} log --oneline main..{out.top_branch}")
+        typer.echo(f"Merge:   git -C {paths.root} merge --squash {out.top_branch}")
+        typer.echo("         (the top branch contains every ready task below it)")
+    needs = [t for t in tasks if t.state not in (TaskState.MERGE_READY, TaskState.MERGED)]
+    if needs:
+        typer.echo(f"\n{len(needs)} task(s) need you; see `kiln log <id>` for the reason.")
+
+
+@app.command()
+def watch(
+    goal_id: Annotated[int | None, typer.Argument(help="Goal to watch (default: latest).")] = None,
+    repo: RepoOpt = Path("."),
+) -> None:
+    """Live view of the team: board, agents at work, and hand-offs. Ctrl-C to exit."""
+    from rich.live import Live
+
+    paths = _paths(repo)
+    with Store(paths.db) as store:
+        watcher = Watcher(store, goal_id)
+        watcher.poll()
+        try:
+            with Live(watcher.render(), refresh_per_second=4, screen=True) as view:
+                while True:
+                    time.sleep(0.25)
+                    watcher.poll()
+                    view.update(watcher.render())
+        except KeyboardInterrupt:
+            pass

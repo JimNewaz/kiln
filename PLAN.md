@@ -247,6 +247,15 @@ kiln/  (repo)
 - CLI `status/logs/approve/pause/resume`, ntfy notifications.
 - **Exit:** on 3 sample repos, a 10-task plan finishes to `merge_ready` with zero host-level side effects outside the sandbox.
 
+**Progress (2026-11-30), pulled forward from Phase 1:**
+- [x] Goals: `kiln go "<goal>"`, with the planner (read-only, on a clean snapshot) producing validated tasks with dependencies; needs-human items are never run
+- [x] Automatic chain per task: coder → Kiln's checks → reviewer (read-only, sees the diff) → fixer loop (`max_fix_rounds`) → merge_ready; tasks stack on the last ready one; dependency failures block dependents; run budget enforced
+- [x] `kiln watch` / live view in `kiln go`: board, agents at work (live tool calls), hand-off log, cost
+- [x] Schema migration v1 → v2 (goals, dependencies)
+- [ ] Test-writer (spec tests before code) and feature-size tasks
+- [ ] Codex adapter (cross-vendor reviewer and coder)
+- [ ] Parallel tasks with file locks
+
 ### Phase 2: Autonomy and parallelism (week 6–8)
 - Risk scorer, autonomy L2/L3, merge queue, file-lock parallel scheduler.
 - Second adapter (Codex or Gemini) and a cross-vendor reviewer by default.
