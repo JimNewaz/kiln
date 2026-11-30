@@ -71,6 +71,9 @@ class SandboxConfig(_Strict):
     credentials: Literal["subscription", "api_key"] = "subscription"
     # The only hosts the sandbox can reach, through Kiln's egress proxy.
     allow_hosts: list[str] = Field(default_factory=lambda: ["api.anthropic.com"])
+    # Share the project's installed dependencies (node_modules as a throwaway copy,
+    # venvs read-only) and tools from the home folder (nvm's node, uv...) with agents.
+    share_deps: bool = True
 
     @model_validator(mode="after")
     def _valid_hosts(self) -> SandboxConfig:

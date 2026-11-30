@@ -53,6 +53,7 @@ class JobView:
             for s in wf.active
         }
         self.checks: dict[str, CheckView] = {}
+        self.baseline_failed: set[str] = set()
         self.log: deque[tuple[str, str, str]] = deque(maxlen=200)  # (clock, text, style)
         self.cost = 0.0
         self.notes: list[str] = []
@@ -134,16 +135,44 @@ class JobView:
                 else "you stopped the job",
                 "bold",
             )
+        elif e.kind == "baseline.start":
+            if not self.baseline_failed and not any(
+                line[1].startswith("before any change") for line in self.log
+            ):
+                self._say(
+                    e, "before any change: running your checks to see what already fails", "dim"
+                )
+        elif e.kind == "baseline.result":
+            if not d.get("passed"):
+                self.baseline_failed.add(d["command"])
+                why = _blocked(d)
+                self._say(
+                    e, f"before any change, this check already fails: {d['command']}{why}", "yellow"
+                )
         elif e.kind == "check.start":
             self.checks[d["command"]] = CheckView(d["command"])
         elif e.kind == "check.result":
             self.checks[d["command"]] = CheckView(d["command"], bool(d.get("passed")))
-            ok = d.get("passed")
-            self._say(
-                e, f"check {'passed' if ok else 'FAILED'}: {d['command']}", "green" if ok else "red"
-            )
+            if d.get("passed"):
+                self._say(e, f"check passed: {d['command']}", "green")
+            elif d["command"] in self.baseline_failed:
+                self._say(e, f"check still fails, as it did before: {d['command']}", "yellow")
+            else:
+                self._say(e, f"check FAILED: {d['command']}{_blocked(d)}", "red")
         elif e.kind == "job.update" and d.get("state") in ("done", "stopped", "failed"):
             style = {"done": "bold green", "stopped": "bold yellow"}.get(d["state"], "bold red")
             self._say(e, f"job {d['state']}", style)
         elif e.kind == "stage.note":
             self._say(e, str(d.get("note", "")), "dim")
+
+
+def _blocked(d: dict[str, object]) -> str:
+    raw = d.get("network_denied")
+    hosts = [h for h in raw if isinstance(h, str)] if isinstance(raw, list) else []
+    hosts = [h for h in hosts if not h.startswith("registry.npmjs.org")]
+    if not hosts:
+        return ""
+    return (
+        f" (it tried to reach {', '.join(hosts[:3])}, which the sandbox blocks; "
+        "allow it in Set up agents if the test needs it)"
+    )

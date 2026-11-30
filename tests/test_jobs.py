@@ -123,10 +123,33 @@ def test_reviewer_rounds_run_out(tmp_path: Path, fake_claude: Path, counters: Pa
 def test_failing_checks_go_back_to_writer(
     tmp_path: Path, fake_claude: Path, counters: Path
 ) -> None:
-    _, paths, store, conf = setup(tmp_path, checks=["grep -q '#2' HELLO.txt"])
+    # Passes before any change (no HELLO.txt), fails after the first fix, passes after the 2nd.
+    _, paths, store, conf = setup(
+        tmp_path, checks=["test ! -f HELLO.txt || grep -q '#2' HELLO.txt"]
+    )
     out = run_job(store, paths, conf, workflow.load("bug"), BUG)
     assert out.job.state == "done", out.job.summary
     assert [r.stage for r in out.results] == ["validator", "fixer", "fixer", "reviewer"]
+
+
+def test_already_failing_checks_dont_send_work_back(
+    tmp_path: Path, fake_claude: Path, counters: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Like tests that need a website the sandbox blocks: failing before and after.
+    _, paths, store, conf = setup(tmp_path, checks=["test -f NEVER.txt", "test -f HELLO.txt"])
+    record = tmp_path / "rec.json"
+    monkeypatch.setenv("FAKE_CLAUDE_RECORD", str(record))
+    out = run_job(store, paths, conf, workflow.load("bug"), BUG)
+    assert out.job.state == "done", out.job.summary
+    assert [r.stage for r in out.results] == ["validator", "fixer", "reviewer"]
+    never = next(c for c in out.checks if c.command == "test -f NEVER.txt")
+    assert not never.passed and never.failed_before
+    assert [e.data["command"] for e in store.events(kind="baseline.result")] == [
+        "test -f NEVER.txt",
+        "test -f HELLO.txt",
+    ]
+    prompt = json.loads(Path(f"{record}.validator").read_text())["stdin"]
+    assert "already failed before any change" in prompt and "NEVER.txt" in prompt
 
 
 def test_unknown_verdict_fails_job(tmp_path: Path, fake_claude: Path, counters: Path) -> None:
