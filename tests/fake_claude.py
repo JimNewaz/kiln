@@ -122,7 +122,15 @@ result = {
     },
 }
 
-stage_match = re.search(r"Kiln stage: (\w+)", system)
+if "You are Kiln's router" in system:
+    route = read(".fake_route") or json.dumps(
+        {"workflow": "bug", "title": "Dates are off", "why": "it describes something broken"}
+    )
+    result["result"] = f"```json\n{route}\n```"
+    mode = "success"
+    stage_match = None
+else:
+    stage_match = re.search(r"Kiln stage: (\w+)", system)
 if stage_match:
     stage = stage_match.group(1)
     allowed = re.findall(r'"(\w+)"', system.split("one of [", 1)[1].split("]", 1)[0])

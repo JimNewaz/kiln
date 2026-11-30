@@ -12,6 +12,8 @@ Run `kiln` in your project and pick what you need. Kiln runs a team of agents fo
   ⚙  Set up agents      models, internet, pauses, project checks
 ```
 
+Or just **type what you need** in your own words ("users in Dhaka see yesterday's date after midnight"). A small, fast model with no tools picks the right workflow and fills in your request, and you confirm before anything runs.
+
 **Fix a bug**, for example:
 
 1. Paste the client's message.
@@ -48,7 +50,7 @@ A real run of a timezone bug ("Dhaka users see yesterday's date after midnight")
 - **Folder of projects:** run `kiln` in a folder that holds several projects (like `backend/` and `frontend/`) and it asks which one.
 - **Dependencies:** your installed `node_modules` are shared as a throwaway copy, so agents can use them but never change yours. Python virtualenvs are shared read-only.
 - **Tools:** Node from nvm, uv and similar tools from your home folder work inside the sandbox.
-- **Suggested checks:** Kiln reads your project and suggests check commands (`npm run lint`, `npm run build`, `python -m pytest`...), so you can press `c` to accept them.
+- **Suggested checks:** Kiln reads your project and suggests check commands (`npm run lint`, `npm run build`, `python -m pytest`...), so you can press `ctrl+k` to accept them.
 - **Already-failing checks:** Kiln runs your checks once before any change. A test that was already failing (for example one that needs a website the sandbox blocks) doesn't send work back, and Kiln names the blocked website so you can allow it.
 - **Uncommitted changes:** Kiln warns you that agents won't see them.
 

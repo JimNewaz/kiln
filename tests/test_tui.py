@@ -55,7 +55,7 @@ def test_fix_a_bug_like_a_person(project: RepoPaths) -> None:
         async with app.run_test(size=(150, 50)) as pilot:
             await pilot.pause()
             assert isinstance(app.screen, HomeScreen)
-            await pilot.press("enter")  # first menu item: Fix a bug
+            await pilot.press("down", "enter")  # from the text box to the menu: Fix a bug
             await wait_for(pilot, lambda: isinstance(app.screen, InputScreen))
             app.screen.query_one("#request", TextArea).text = BUG
             await pilot.press("ctrl+s")
@@ -99,7 +99,8 @@ def test_stop_at_the_pause(project: RepoPaths) -> None:
 
     async def scenario() -> None:
         async with app.run_test(size=(150, 50)) as pilot:
-            await pilot.press("enter")
+            await pilot.pause()
+            await pilot.press("down", "enter")
             await wait_for(pilot, lambda: isinstance(app.screen, InputScreen))
             app.screen.query_one("#request", TextArea).text = BUG
             await pilot.press("ctrl+s")

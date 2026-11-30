@@ -204,7 +204,7 @@ def test_home_offers_suggested_checks(tmp_path: Path) -> None:
             await pilot.pause()
             assert isinstance(app.screen, HomeScreen)
             assert app.screen.suggested == ["npm run lint"]
-            await pilot.press("c")
+            await pilot.press("ctrl+k")
             await pilot.pause()
 
     asyncio.run(scenario())
