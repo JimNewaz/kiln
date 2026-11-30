@@ -342,6 +342,7 @@ def run_agent(
     request: AgentRequest,
     task_id: int | None = None,
     goal_id: int | None = None,
+    job_id: int | None = None,
 ) -> AgentResult:
     """Run one agent, streaming its activity into the event log for ``kiln watch``."""
     actor = f"{adapter.name}:{role}"
@@ -355,9 +356,10 @@ def run_agent(
             "effort": request.effort,
             "budget_usd": round(request.budget_usd, 2),
             "goal_id": goal_id,
+            "job_id": job_id,
         },
     )
-    sink = _ActivitySink(store, actor, role, task_id, start_id, goal_id)
+    sink = _ActivitySink(store, actor, role, task_id, start_id, goal_id, job_id)
     result = adapter.run(request, on_event=sink)
     digest = None
     if result.transcript is not None and result.transcript.exists():
@@ -371,6 +373,7 @@ def run_agent(
             "role": role,
             "start_id": start_id,
             "goal_id": goal_id,
+            "job_id": job_id,
             "ok": result.ok,
             "error": result.error,
             "cost_usd": round(result.cost_usd, 4),
@@ -401,9 +404,11 @@ class _ActivitySink:
         task_id: int | None,
         start_id: int,
         goal_id: int | None,
+        job_id: int | None = None,
     ) -> None:
         self.store, self.actor, self.role = store, actor, role
         self.task_id, self.start_id, self.goal_id, self.count = task_id, start_id, goal_id, 0
+        self.job_id = job_id
 
     def __call__(self, event: dict[str, Any]) -> None:
         if event.get("type") != "assistant" or self.count >= MAX_ACTIVITY_EVENTS:
@@ -431,6 +436,7 @@ class _ActivitySink:
                     "start_id": self.start_id,
                     "line": line[:200],
                     "goal_id": self.goal_id,
+                    "job_id": self.job_id,
                 },
             )
 
@@ -450,14 +456,18 @@ def run_check(
     paths: RepoPaths,
     sandbox: Sandbox,
     worktree: Path,
-    task_id: int,
+    task_id: int | None,
     command: str,
     timeout_s: int,
+    *,
+    job_id: int | None = None,
 ) -> CheckResult:
     started = time.monotonic()
     timed_out = False
     exit_code: int | None = None
-    store.record("check.start", actor=ACTOR, task_id=task_id, data={"command": command})
+    store.record(
+        "check.start", actor=ACTOR, task_id=task_id, data={"command": command, "job_id": job_id}
+    )
     with tempfile.TemporaryFile() as output, sandbox.session(worktree) as box:
         argv = box.wrap(["/bin/sh", "-c", command])
         try:
@@ -490,6 +500,7 @@ def run_check(
             "timed_out": timed_out,
             "duration_s": round(check.duration_s, 1),
             "output": digest,
+            "job_id": job_id,
         },
     )
     return check

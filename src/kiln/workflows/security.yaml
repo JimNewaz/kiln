@@ -1,0 +1,39 @@
+name: security
+title: Security check
+icon: "🔒"
+description: Audit the code for security problems, then double-check the findings.
+input:
+  label: What should be checked? (leave as is for the whole project)
+  placeholder: "e.g. the login and payment code, or: the whole project"
+branch_prefix: security
+stages:
+  - id: auditor
+    title: Auditor
+    model: opus
+    effort: high
+    access: run
+    internet: false
+    instructions: |
+      Audit the code for security problems in the area you were given:
+      injection, broken auth or access control, secrets in code, unsafe
+      deserialization, SSRF, path traversal, XSS/CSRF, weak crypto, vulnerable
+      dependency use, and missing input validation. Don't edit project files.
+      For each finding give the file and line, how it could be exploited, the
+      severity, and the fix.
+    verdicts:
+      findings: next
+      clean: done
+
+  - id: verifier
+    title: Verifier
+    model: opus
+    effort: high
+    access: read
+    internet: false
+    instructions: |
+      Check each finding from the auditor against the code. Drop the false
+      positives and say why. For the real ones, confirm the severity and the fix.
+      End with the confirmed list, most severe first.
+    verdicts:
+      confirmed: next
+      none_real: done

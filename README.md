@@ -1,15 +1,43 @@
 # Kiln
 
-**An autonomous software team that is safe to leave running.**
+**Your AI team in the terminal, safely sandboxed.**
 
-Kiln plans, writes tests, codes, reviews and prepares pull requests with LLM coding agents (Claude Code first, Codex next). Unlike prompt-only agent teams, every guarantee is enforced in code:
+Run `kiln` in your project and pick what you need. Kiln runs a team of agents for it, and you watch each one work:
 
-- **Deterministic orchestration.** A state machine and an append-only event log in SQLite decide what happens next. LLMs do bounded units of work.
-- **Enforced safety.** Agents run with no permission prompts to click through: anything not explicitly allowed is denied. Dollar budgets are enforced by the CLI. Every agent runs in a sandbox (see below).
-- **Real gates.** Tests are written from the spec before code, a reviewer from a different vendor checks the work, and placeholder CI that only runs `echo` is detected (in progress).
-- **Safe defaults.** Autonomy level **L1**: Kiln prepares PRs, and you merge.
+```
+  🐞 Fix a bug          validator → fixer → reviewer
+  ✨ Build a feature    researcher → planner → builder → plan checker → blocker hunter → final reviewer
+  🔒 Security check     auditor → verifier
+  🔍 Review a branch    reviewer → verifier
+  ⚙  Set up agents      models, internet, pauses, project checks
+```
 
-> **Status: pre-alpha.** `kiln go "<goal>"` plans a goal and works through it automatically (planner, coder, checks, reviewer, fixer) into local branches, and `kiln watch` shows it live. Not built yet: pushing and opening PRs on GitHub, the test-writer, and Codex support. See [PLAN.md](PLAN.md) for the roadmap.
+**Fix a bug**, for example:
+
+1. Paste the client's message.
+2. The **Validator** checks whether the bug is real, finds the root cause and proposes a fix.
+3. Kiln **pauses and asks you**. Press Enter to go ahead, or add a note first.
+4. The **Fixer** fixes it and writes a test that catches the bug.
+5. Kiln runs your project's checks.
+6. The **Reviewer** reviews the fix. If it asks for changes, the work goes back to the Fixer automatically.
+7. You see the diff and press `m` to merge.
+
+A real run of a timezone bug ("Dhaka users see yesterday's date after midnight") went from report to reviewed fix with two new tests in 64 seconds, for $0.25 of plan usage.
+
+**What you control**, in "Set up agents":
+- Each agent's model and effort.
+- Which agents run.
+- Which agents may use the internet.
+- Where Kiln stops to ask you.
+
+**How it's safe:**
+- Every agent works in a sandbox. It can't see your home folder, secrets or other projects.
+- Only research agents get the internet.
+- Kiln, not the agent, commits the work, on its own branch.
+- Kiln runs your checks itself instead of trusting the agent.
+- You merge.
+
+> **Status: pre-alpha.** Works with Claude Code today, and Codex support is next. Linux only (bubblewrap). See [PLAN.md](PLAN.md).
 
 ## Install
 
@@ -20,7 +48,9 @@ git clone https://github.com/JimNewaz/kiln && cd kiln
 uv tool install --editable .     # puts `kiln` on your PATH
 ```
 
-## Try it
+## Commands (optional)
+
+Everything is in the app. These are for scripts and power users:
 
 ```bash
 cd ~/code/my-app

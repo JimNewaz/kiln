@@ -7,11 +7,16 @@ It plays the planner or reviewer when Kiln's role prompt says so:
 - planner: replies with ``.fake_plan`` if present, else a two-task plan;
 - reviewer: ``.fake_review`` = "approve" (default), "changes", or
   "changes-until-fixed" (asks for changes until HELLO.txt contains "fixed").
+Workflow stages ("Kiln stage: <id>" in the system prompt) answer from a
+``.fake_flow`` JSON file: {"<stage>": ["verdict for call 1", "call 2", ...]}.
+Calls are counted in FAKE_COUNTER_DIR. Stages that may write append a line to
+HELLO.txt. Without a script, a stage picks its first allowed verdict.
 It records its argv and stdin to FAKE_CLAUDE_RECORD (a JSON file) when set.
 """
 
 import json
 import os
+import re
 import sys
 import time
 
@@ -27,6 +32,9 @@ system = (
     else ""
 )
 role = next((r for r in ("planner", "reviewer") if f"You are the {r}" in system), "coder")
+_stage = re.search(r"Kiln stage: (\w+)", system)
+if _stage:
+    role = _stage.group(1)
 if record := os.environ.get("FAKE_CLAUDE_RECORD"):
     seen = {"argv": sys.argv[1:], "stdin": prompt, "cwd": os.getcwd(), "files": os.listdir()}
     for path in (record, f"{record}.{role}"):
@@ -114,7 +122,32 @@ result = {
     },
 }
 
-if role == "planner":
+stage_match = re.search(r"Kiln stage: (\w+)", system)
+if stage_match:
+    stage = stage_match.group(1)
+    allowed = re.findall(r'"(\w+)"', system.split("one of [", 1)[1].split("]", 1)[0])
+    script = json.loads(read(".fake_flow", "{}")).get(stage, [])
+    count = 0
+    if counter_dir := os.environ.get("FAKE_COUNTER_DIR"):
+        path = os.path.join(counter_dir, stage)
+        count = int(read(path, "0")) if os.path.exists(path) else 0
+        with open(path, "w") as fh:
+            fh.write(str(count + 1))
+    stage_verdict = script[min(count, len(script) - 1)] if script else allowed[0]
+    if "You can change the code" in system and stage_verdict not in ("blocked",):
+        with open("HELLO.txt", "a") as f:
+            f.write(f"change by {stage} #{count + 1}\n")
+    if "You can read the code and run commands" in system:
+        with open("SCRATCH.txt", "w") as f:  # must be thrown away by Kiln
+            f.write("scratch\n")
+    payload = {
+        "verdict": stage_verdict,
+        "summary": f"{stage} says {stage_verdict}",
+        "details": f"details from {stage} call {count + 1}",
+    }
+    result["result"] = f"Done.\n\n```json\n{json.dumps(payload)}\n```"
+    mode = "success"
+elif role == "planner":
     plan = read(".fake_plan") or json.dumps(DEFAULT_PLAN)
     result["result"] = f"Here is the plan.\n\n```json\n{plan}\n```"
     mode = "success"

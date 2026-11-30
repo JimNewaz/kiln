@@ -247,6 +247,14 @@ kiln/  (repo)
 - CLI `status/logs/approve/pause/resume`, ntfy notifications.
 - **Exit:** on 3 sample repos, a 10-task plan finishes to `merge_ready` with zero host-level side effects outside the sandbox.
 
+**Product direction (2026-11-30):** Kiln is a visual terminal app built on **workflows**, not a set of commands to memorize. Running `kiln` opens a menu: Fix a bug / Build a feature / Security check / Review a branch / Set up agents. Each workflow is an ordered team of agents with per-agent model, effort, access (read / run / write), internet, and pause-for-approval settings. Verdicts drive the flow (next / done / stop / back to an earlier agent). Built-in workflows live in `src/kiln/workflows/`; projects override them in `.kiln/workflows/`.
+
+- [x] Workflow engine (`kiln/jobs.py`): context passing between agents, verdict routing, send-back loops with round limits, pauses with notes, commits after write stages, checks after every change, per-stage internet (proxy wildcard for public hosts only)
+- [x] Terminal app (`kiln/tui`): menu, request screen with the agent lineup, live run screen (one card per agent with live tool calls, approval panel, log), diff view, merge, job history, Set up agents (models, effort, internet, pauses, project checks)
+- [x] Verified live: Bug fix on a planted timezone bug: validator found the root cause and reproduced it → pause → fixer fixed it and added 2 tests → checks passed → reviewer approved; 64s, $0.25
+- [ ] Live runs of Build a feature, Security check and Review a branch
+- [ ] Dependencies inside the sandbox (node_modules, venvs, package caches) so real projects' checks can run
+
 **Progress (2026-11-30), pulled forward from Phase 1:**
 - [x] Goals: `kiln go "<goal>"`, with the planner (read-only, on a clean snapshot) producing validated tasks with dependencies; needs-human items are never run
 - [x] Automatic chain per task: coder → Kiln's checks → reviewer (read-only, sees the diff) → fixer loop (`max_fix_rounds`) → merge_ready; tasks stack on the last ready one; dependency failures block dependents; run budget enforced
