@@ -50,6 +50,9 @@ class AgentResult:
     # What the session loaded from outside Kiln, as reported by the agent at startup:
     # counts of plugins, mcp_servers, skills, slash_commands and hooks.
     inherited: dict[str, int] = field(default_factory=dict)
+    sandbox: str = "none"
+    network_allowed: dict[str, int] = field(default_factory=dict)  # "host:port" -> connections
+    network_denied: list[str] = field(default_factory=list)
     error: str | None = None
     timed_out: bool = False
     over_budget: bool = False

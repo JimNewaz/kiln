@@ -5,11 +5,11 @@
 Kiln plans, writes tests, codes, reviews and prepares pull requests with LLM coding agents (Claude Code first, Codex next). Unlike prompt-only agent teams, every guarantee is enforced in code:
 
 - **Deterministic orchestration.** A state machine and an append-only event log in SQLite decide what happens next. LLMs do bounded units of work.
-- **Enforced safety.** Agents run with no permission prompts to click through: anything not explicitly allowed is denied. Dollar budgets are enforced by the CLI. Sandboxes are on the way (Phase 1).
+- **Enforced safety.** Agents run with no permission prompts to click through: anything not explicitly allowed is denied. Dollar budgets are enforced by the CLI. Every agent runs in a sandbox (see below).
 - **Real gates.** Tests are written from the spec before code, a reviewer from a different vendor checks the work, and placeholder CI that only runs `echo` is detected (in progress).
 - **Safe defaults.** Autonomy level **L1**: Kiln prepares PRs, and you merge.
 
-> **Status: pre-alpha (Phase 0).** The state machine, event log, config, blob store and Claude adapter work. Kiln can't run a task end to end yet. See [PLAN.md](PLAN.md) for the roadmap.
+> **Status: pre-alpha (Phase 0).** The state machine, event log, config, blob store, sandbox and Claude adapter work. Kiln can't run a task end to end yet. See [PLAN.md](PLAN.md) for the roadmap.
 
 ## Install (development)
 
@@ -34,6 +34,17 @@ kiln log                        # append-only event log
 kiln ask "What does this repo do?"   # read-only agent call: Read/Grep/Glob only, $0.50 cap
 kiln storage                    # disk used by the log and transcripts
 ```
+
+## The sandbox
+
+On Linux, every agent runs inside [bubblewrap](https://github.com/containers/bubblewrap). What the agent gets:
+
+- **Folders:** system folders read-only, an empty home folder, a fresh `/tmp`, and its work folder read-write.
+- **Login:** only your Claude login file, read-only (`sandbox.credentials: subscription`). The alternative is an API key from `$KILN_ANTHROPIC_API_KEY` (`credentials: api_key`), passed through a file descriptor rather than on the command line.
+- **Environment variables:** none from your shell.
+- **Network:** none of its own. The only way out is Kiln's proxy, which allows just the hosts in `sandbox.allow_hosts` (default: `api.anthropic.com`) and logs every connection it blocks.
+
+`kiln doctor` checks that the sandbox works. `sandbox.kind: none` turns it off. That's unsafe, and `doctor` says so.
 
 ## How state is stored
 

@@ -14,6 +14,7 @@ from kiln import config as cfg
 from kiln.adapters import AgentRequest, get_adapter
 from kiln.blobs import BlobStore
 from kiln.paths import RepoPaths
+from kiln.sandbox import BwrapSandbox, NoSandbox, Sandbox
 from kiln.state import InvalidTransition, Size, StaleState, Store, TaskState, UnknownTask
 
 app = typer.Typer(no_args_is_help=True, add_completion=False, help="Kiln: a safe software team.")
@@ -33,6 +34,13 @@ def _paths(repo: Path) -> RepoPaths:
 
 def _store(repo: Path) -> Store:
     return Store(_paths(repo).db)
+
+
+def make_sandbox(conf: cfg.KilnConfig) -> Sandbox:
+    sb = conf.sandbox
+    if sb.kind == "none":
+        return NoSandbox()
+    return BwrapSandbox(sb.allow_hosts, credentials=sb.credentials)
 
 
 def _fail(msg: str) -> typer.Exit:
@@ -79,8 +87,6 @@ def doctor(repo: RepoOpt = Path(".")) -> None:
     for tool in ("git", "gh"):
         path = shutil.which(tool)
         line(path is not None, tool, path or "not on PATH")
-    sandbox = shutil.which("docker") or shutil.which("podman") or shutil.which("bwrap")
-    line(sandbox is not None, "sandbox", sandbox or "need docker, podman or bwrap")
     good, detail = get_adapter("claude").available()
     line(good, "claude", detail)
 
@@ -90,6 +96,15 @@ def doctor(repo: RepoOpt = Path(".")) -> None:
         line(True, "kiln.yaml", f"autonomy {conf.autonomy.value}, host {conf.host}")
     except cfg.ConfigError as e:
         line(False, "kiln.yaml", str(e))
+        conf = cfg.KilnConfig()
+    sandbox = make_sandbox(conf)
+    good, detail = sandbox.available()
+    if sandbox.name == "none":
+        line(False, "sandbox", "sandbox.kind is none: agents run on your host (unsafe)")
+    else:
+        line(good, "sandbox", f"{sandbox.name}: {detail}")
+        hosts = ", ".join(conf.sandbox.allow_hosts)
+        typer.echo(f"     network    only via proxy to: {hosts}")
     typer.echo(f"     state      {paths.state_dir}")
     if not ok:
         raise typer.Exit(1)
@@ -191,7 +206,7 @@ def ask(
         raise _fail(f"no role {role!r} in kiln.yaml")
     rc = conf.roles[role]
     budget = min(budget, conf.budget.per_task_usd)
-    adapter = get_adapter(rc.agent)
+    adapter = get_adapter(rc.agent, sandbox=make_sandbox(conf))
     req = AgentRequest(
         prompt=question,
         cwd=paths.root,
@@ -228,6 +243,9 @@ def ask(
                 "num_turns": result.num_turns,
                 "permission_denials": result.permission_denials,
                 "inherited": result.inherited,
+                "sandbox": result.sandbox,
+                "network_allowed": result.network_allowed,
+                "network_denied": result.network_denied,
                 "transcript": digest,
             },
         )

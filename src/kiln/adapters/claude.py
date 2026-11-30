@@ -12,6 +12,8 @@ Safety comes from flags the CLI enforces, not from prompt text:
   hooks, MCP connectors (Gmail, Slack...), skills or CLAUDE.md. The startup event
   is checked: an isolated run that still loaded MCP servers fails.
 - Never ``--dangerously-skip-permissions``.
+- With a sandbox, the process runs inside it (see ``kiln.sandbox``) and its
+  network goes only through the allowlisting egress proxy.
 
 The prompt goes in on stdin, never on the command line, and no shell is involved.
 """
@@ -30,13 +32,15 @@ from pathlib import Path
 from typing import IO, Any
 
 from kiln.adapters.base import AgentRequest, AgentResult, EventSink
+from kiln.sandbox import NoSandbox, Sandbox, SandboxError
 
 
 class ClaudeAdapter:
     name = "claude"
 
-    def __init__(self, binary: str | None = None) -> None:
+    def __init__(self, binary: str | None = None, sandbox: Sandbox | None = None) -> None:
         self.binary = binary or os.environ.get("KILN_CLAUDE_BIN", "claude")
+        self.sandbox: Sandbox = sandbox or NoSandbox()
 
     def available(self) -> tuple[bool, str]:
         path = shutil.which(self.binary)
@@ -78,50 +82,66 @@ class ClaudeAdapter:
 
     def run(self, req: AgentRequest, on_event: EventSink | None = None) -> AgentResult:
         fd, transcript_name = tempfile.mkstemp(prefix="kiln-claude-", suffix=".jsonl")
-        transcript = Path(transcript_name)
-        result = AgentResult(ok=False, transcript=transcript)
+        result = AgentResult(ok=False, transcript=Path(transcript_name), sandbox=self.sandbox.name)
         started = time.monotonic()
+        final: dict[str, Any] | None = None
 
-        with (
-            os.fdopen(fd, "w") as tx,
-            tempfile.TemporaryFile(mode="w+") as stderr,
-        ):
+        with os.fdopen(fd, "w") as tx, tempfile.TemporaryFile(mode="w+") as stderr:
             try:
-                proc = subprocess.Popen(
-                    self.build_argv(req),
-                    cwd=req.cwd,
-                    stdin=subprocess.PIPE,
-                    stdout=subprocess.PIPE,
-                    stderr=stderr,
-                    text=True,
-                    start_new_session=True,  # own process group, so a timeout kills children too
-                )
+                with self.sandbox.session(req.cwd) as box:
+                    argv = box.wrap(self.build_argv(req))
+                    final = self._spawn(req, argv, box.pass_fds, tx, stderr, result, on_event)
+                    result.network_allowed = dict(box.net.allowed)
+                    result.network_denied = list(box.net.denied)
+            except SandboxError as e:
+                result.error = f"sandbox: {e}"
+                return result
             except OSError as e:
                 result.error = f"could not start {self.binary}: {e}"
                 return result
-
-            timer = threading.Timer(req.timeout_s, _kill_group, args=(proc, result))
-            timer.start()
-            try:
-                if proc.stdin is None or proc.stdout is None:
-                    raise RuntimeError("subprocess pipes were not created")
-                try:
-                    proc.stdin.write(req.prompt)
-                    proc.stdin.close()
-                except BrokenPipeError:
-                    pass
-                final = self._consume(proc.stdout, tx, result, on_event)
-                proc.wait()
-            finally:
-                timer.cancel()
-
-            result.exit_code = proc.returncode
             result.duration_s = time.monotonic() - started
             stderr.seek(0)
             err_tail = stderr.read()[-2000:].strip()
 
         self._finish(result, final, req, err_tail)
         return result
+
+    def _spawn(
+        self,
+        req: AgentRequest,
+        argv: list[str],
+        pass_fds: tuple[int, ...],
+        tx: IO[str],
+        stderr: IO[str],
+        result: AgentResult,
+        on_event: EventSink | None,
+    ) -> dict[str, Any] | None:
+        proc = subprocess.Popen(
+            argv,
+            pass_fds=pass_fds,
+            cwd=req.cwd,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=stderr,
+            text=True,
+            start_new_session=True,  # own process group, so a timeout kills children too
+        )
+        timer = threading.Timer(req.timeout_s, _kill_group, args=(proc, result))
+        timer.start()
+        try:
+            if proc.stdin is None or proc.stdout is None:
+                raise RuntimeError("subprocess pipes were not created")
+            try:
+                proc.stdin.write(req.prompt)
+                proc.stdin.close()
+            except BrokenPipeError:
+                pass
+            final = self._consume(proc.stdout, tx, result, on_event)
+            proc.wait()
+        finally:
+            timer.cancel()
+        result.exit_code = proc.returncode
+        return final
 
     def _consume(
         self,

@@ -16,4 +16,7 @@ Please **don't open a public issue**. Use GitHub's private vulnerability reporti
 
 ## Current limits (pre-alpha)
 
-Phase 0 has **no sandbox yet**. `kiln ask` runs Claude Code on your host, limited to the Read, Grep and Glob tools, with permission prompts auto-denied. Don't point Kiln at untrusted repositories until the sandbox lands (Phase 1).
+- The sandbox is Linux-only (bubblewrap). Docker/Podman support for macOS is planned.
+- With `credentials: subscription`, the Claude login file is readable inside the sandbox. The network allowlist means it can only be used to talk to Anthropic. A compromised agent could still use the login to spend plan usage.
+- `/etc` is mounted read-only in full, so world-readable files under it are visible.
+- Kiln is pre-alpha. Treat it as experimental before pointing it at untrusted repositories.
