@@ -232,8 +232,9 @@ kiln/  (repo)
 - [x] Content-addressed gzip blob store for transcripts
 - [x] Claude adapter: headless stream-json, `--permission-prompts none`, `--max-budget-usd`, timeout kills the process group, cost and token capture, structured output
 - [x] CLI: `init`, `doctor`, `task add|list|move`, `log`, `storage`, `ask` (read-only)
-- [ ] Live check of the adapter against the real `claude` CLI (tests use a fake binary)
-- [ ] Sandbox runner (bwrap/docker) with worktree mount and egress allowlist
+- [x] Live check of the adapter against the real `claude` CLI. It found workers inheriting the user's plugins and MCP connectors; fixed with isolated sessions (PR #1)
+- [x] bwrap sandbox: empty home, read-only login file, cleared env, no network except an allowlisting egress proxy (CONNECT-only, internal addresses refused, denials logged); API-key mode via fd. Verified live: Claude Code ran inside it, and its Datadog telemetry was blocked
+- [ ] Docker/Podman sandbox (macOS and stronger isolation)
 - [ ] GitHub host via GitHub App (bot identity)
 - [ ] `kiln run <task>`: worktree, coder in sandbox, draft PR
 

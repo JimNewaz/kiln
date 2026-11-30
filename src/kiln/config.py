@@ -63,6 +63,23 @@ class Storage(_Strict):
     failed_transcript_days: int = Field(default=90, ge=1)
 
 
+class SandboxConfig(_Strict):
+    # bwrap: Linux sandbox (default). none: run agents on the host (unsafe, explicit only).
+    kind: Literal["bwrap", "none"] = "bwrap"
+    # subscription: the Claude login file, mounted read-only (no extra cost on a plan).
+    # api_key: a key from $KILN_ANTHROPIC_API_KEY, billed per token.
+    credentials: Literal["subscription", "api_key"] = "subscription"
+    # The only hosts the sandbox can reach, through Kiln's egress proxy.
+    allow_hosts: list[str] = Field(default_factory=lambda: ["api.anthropic.com"])
+
+    @model_validator(mode="after")
+    def _valid_hosts(self) -> SandboxConfig:
+        from kiln.sandbox.proxy import Allowlist
+
+        Allowlist(self.allow_hosts)  # raises on a malformed entry
+        return self
+
+
 Gate = Literal["ci_real", "spec_tests", "coverage_diff", "sast", "review", "smoke", "size"]
 
 
@@ -91,6 +108,7 @@ class KilnConfig(_Strict):
     max_changed_files: int = Field(default=30, ge=1)
     risk: Risk = Field(default_factory=Risk)
     storage: Storage = Field(default_factory=Storage)
+    sandbox: SandboxConfig = Field(default_factory=SandboxConfig)
 
     @model_validator(mode="after")
     def _required_roles(self) -> KilnConfig:

@@ -46,6 +46,10 @@ def test_task_lifecycle_via_cli(repo: Path) -> None:
 
 def test_ask_runs_read_only_and_logs_cost(repo: Path, fake_claude: Path) -> None:
     kiln(repo, "init")
+    # The fake binary lives in the venv, which the sandbox can't see; sandboxed runs
+    # are covered in test_bwrap.py.
+    conf = (repo / "kiln.yaml").read_text().replace("kind: bwrap", "kind: none")
+    (repo / "kiln.yaml").write_text(conf)
     code, out = kiln(repo, "ask", "what is here?")
     assert code == 0, out
     assert "answer to: what is here?" in out
