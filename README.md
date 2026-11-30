@@ -63,6 +63,8 @@ git clone https://github.com/JimNewaz/kiln && cd kiln
 uv tool install --editable .     # puts `kiln` on your PATH
 ```
 
+After pulling a new version of Kiln, reinstall once so new libraries are picked up: `uv tool install --editable --reinstall .`
+
 ## Commands (optional)
 
 Everything is in the app. These are for scripts and power users:

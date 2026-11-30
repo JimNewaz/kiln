@@ -102,8 +102,15 @@ def main(ctx: typer.Context, repo: RepoOpt = Path(".")) -> None:
         cfg.load(paths.config)
     except cfg.ConfigError as e:
         raise _fail(str(e)) from None
-    from kiln.tui.app import run_tui
-
+    try:
+        from kiln.tui.app import run_tui
+    except ModuleNotFoundError as e:
+        source = Path(__file__).resolve().parents[2]
+        raise _fail(
+            f"Kiln is missing a library it needs ({e.name}), usually because Kiln was updated "
+            f"after it was installed. Reinstall it with:\n\n"
+            f"    uv tool install --editable --reinstall {source}\n"
+        ) from None
     run_tui(repo)
 
 

@@ -209,3 +209,27 @@ def test_home_offers_suggested_checks(tmp_path: Path) -> None:
 
     asyncio.run(scenario())
     assert cfg.load(paths.config).checks == ["npm run lint"]
+
+
+def test_missing_library_gets_a_clear_message(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import builtins
+    import sys
+
+    repo = tmp_path / "proj"
+    repo.mkdir()
+    git_init(repo)
+    real_import = builtins.__import__
+
+    def fake_import(name: str, *args: object, **kwargs: object) -> object:
+        if name == "kiln.tui.app":
+            raise ModuleNotFoundError("No module named 'textual'", name="textual")
+        return real_import(name, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.delitem(sys.modules, "kiln.tui.app", raising=False)
+    monkeypatch.setattr(builtins, "__import__", fake_import)
+    result = CliRunner().invoke(cli.app, ["--repo", str(repo)])
+    assert result.exit_code == 1
+    assert "missing a library it needs (textual)" in result.output
+    assert "uv tool install --editable --reinstall" in result.output
