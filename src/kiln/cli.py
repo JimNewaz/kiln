@@ -14,6 +14,7 @@ from kiln import config as cfg
 from kiln.adapters import AgentRequest, get_adapter
 from kiln.blobs import BlobStore
 from kiln.paths import RepoPaths
+from kiln.runner import RunError, run_task
 from kiln.sandbox import BwrapSandbox, NoSandbox, Sandbox
 from kiln.state import InvalidTransition, Size, StaleState, Store, TaskState, UnknownTask
 
@@ -258,3 +259,49 @@ def ask(
         fg=typer.colors.BRIGHT_BLACK,
         err=True,
     )
+
+
+@app.command()
+def run(
+    task_id: int,
+    budget: Annotated[
+        float | None, typer.Option(help="Dollar cap for the coder (default: budget.per_task_usd).")
+    ] = None,
+    repo: RepoOpt = Path("."),
+) -> None:
+    """Have the coder do a task in the sandbox, then commit and check it on a branch.
+
+    Phase 0: trivial and small tasks; the result is a local branch kiln/task-N for
+    you to review and merge.
+    """
+    paths = _paths(repo)
+    conf = cfg.load(paths.config)
+    sandbox = make_sandbox(conf)
+    adapter = get_adapter(conf.roles["coder"].agent, sandbox=sandbox)
+    with Store(paths.db) as store:
+        try:
+            typer.echo(f"task #{task_id}: coder working in the {sandbox.name} sandbox...")
+            out = run_task(store, paths, conf, task_id, adapter, sandbox, budget_usd=budget)
+        except UnknownTask:
+            raise _fail(f"no task #{task_id}") from None
+        except RunError as e:
+            raise _fail(str(e)) from None
+
+    a = out.agent
+    if a is not None:
+        typer.echo(f"coder: {'ok' if a.ok else 'failed'} · ${a.cost_usd:.3f} · {a.duration_s:.0f}s")
+    if out.files:
+        typer.echo(f"changed {len(out.files)} file(s): {', '.join(out.files[:10])}")
+    for c in out.checks:
+        mark = "pass" if c.passed else "FAIL"
+        typer.echo(f"check {mark}: {c.command}")
+        if not c.passed:
+            typer.echo(c.output_tail[-1500:])
+    color = typer.colors.GREEN if out.task.state == TaskState.MERGE_READY else typer.colors.YELLOW
+    typer.secho(f"#{out.task.id} -> {out.task.state}" + (f": {out.reason}" if out.reason else ""),
+                fg=color)  # fmt: skip
+    if out.commit and out.branch and out.base:
+        typer.echo(f"\nReview:  git -C {paths.root} diff {out.base[:12]}..{out.branch}")
+        typer.echo(f"Merge:   git -C {paths.root} merge --squash {out.branch}")
+    if out.task.state not in (TaskState.MERGE_READY, TaskState.NEEDS_HUMAN):
+        raise typer.Exit(1)

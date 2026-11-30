@@ -1,0 +1,29 @@
+# Applied by Kiln to files an agent creates, on top of the repo's own .gitignore.
+# Only untracked files are affected: files already in the repo are never ignored.
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.tox/
+.nox/
+.venv/
+venv/
+*.egg-info/
+.coverage
+htmlcov/
+node_modules/
+.npm/
+.yarn/cache/
+.next/
+.turbo/
+.parcel-cache/
+.gradle/
+target/debug/
+target/release/
+.DS_Store
+Thumbs.db
+*.swp
+*~
+.idea/
+.cache/
