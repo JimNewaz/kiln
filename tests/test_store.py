@@ -114,3 +114,25 @@ def test_events_filter_and_limit(store: Store) -> None:
     store.record("note", actor="human", data={"n": 2}, task_id=t.id)
     assert [e.data["n"] for e in store.events(kind="note")] == [1, 2]
     assert len(store.events(limit=1)) == 1
+
+
+def test_first_open_from_many_threads_at_once(tmp_path: Path) -> None:
+    import threading
+
+    db = tmp_path / "fresh.db"
+    errors: list[BaseException] = []
+
+    def open_it() -> None:
+        try:
+            Store(db).close()
+        except BaseException as e:
+            errors.append(e)
+
+    threads = [threading.Thread(target=open_it) for _ in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert errors == []
+    with Store(db) as s:
+        assert s.tasks() == []

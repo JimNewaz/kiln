@@ -16,6 +16,7 @@ def kiln_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]
     """Every test gets its own state folder, never the real ~/.local/share/kiln."""
     home = tmp_path / "kiln-home"
     monkeypatch.setenv("KILN_HOME", str(home))
+    monkeypatch.setenv("KILN_NO_NOTIFY", "1")  # no desktop pop-ups from tests
     yield home
 
 

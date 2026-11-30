@@ -28,7 +28,7 @@ app = typer.Typer(
     help="Kiln: your AI team, safely sandboxed. Run `kiln` with no arguments for the app.",
 )
 task_app = typer.Typer(no_args_is_help=True, help="Add, list and move tasks.")
-app.add_typer(task_app, name="task")
+app.add_typer(task_app, name="task", hidden=True)
 github_app = typer.Typer(no_args_is_help=True, help="The GitHub bot that opens draft PRs.")
 app.add_typer(github_app, name="github")
 
@@ -344,7 +344,7 @@ def ask(
     )
 
 
-@app.command()
+@app.command(hidden=True)
 def run(
     task_id: int,
     budget: Annotated[
@@ -401,7 +401,7 @@ def run(
         raise typer.Exit(1)
 
 
-@app.command("go")
+@app.command("go", hidden=True)
 def go_cmd(
     goal: str,
     plain: Annotated[
@@ -504,7 +504,7 @@ def _print_go_summary(paths: RepoPaths, out: GoOutcome) -> None:
         typer.echo(f"\n{len(needs)} task(s) need you; see `kiln log <id>` for the reason.")
 
 
-@app.command()
+@app.command(hidden=True)
 def watch(
     goal_id: Annotated[int | None, typer.Argument(help="Goal to watch (default: latest).")] = None,
     repo: RepoOpt = Path("."),
@@ -572,3 +572,17 @@ def publish_cmd(job_id: int, repo: RepoOpt = Path(".")) -> None:
         except (github.GitHubError, UnknownTask) as e:
             raise _fail(str(e)) from None
     typer.echo(url)
+
+
+@app.command()
+def gc(
+    dry_run: Annotated[bool, typer.Option("--dry-run", help="Only show what would go.")] = False,
+    repo: RepoOpt = Path("."),
+) -> None:
+    """Clean up old transcripts and leftover job folders (the app does this daily)."""
+    from kiln import gc as gcmod
+
+    paths = _paths(repo)
+    with Store(paths.db) as store:
+        report = gcmod.collect(store, paths, cfg.load(paths.config), dry_run=dry_run)
+    typer.echo(("would have " if dry_run else "") + str(report))

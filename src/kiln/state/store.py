@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -180,7 +181,16 @@ class Store:
         self.path = path
         self._db = sqlite3.connect(path, isolation_level=None, timeout=10.0)
         self._db.row_factory = sqlite3.Row
-        self._db.execute("PRAGMA journal_mode=WAL")
+        # Switching a fresh database to WAL can briefly fail while another opener holds
+        # the lock (the busy timeout doesn't cover it), so retry for a few seconds.
+        for attempt in range(50):
+            try:
+                self._db.execute("PRAGMA journal_mode=WAL")
+                break
+            except sqlite3.OperationalError:
+                if attempt == 49:
+                    raise
+                time.sleep(0.1)
         self._db.execute("PRAGMA foreign_keys=ON")
         self._db.execute("PRAGMA synchronous=NORMAL")
         self._migrate()
@@ -214,6 +224,10 @@ class Store:
                 f"({SCHEMA_VERSION}); upgrade Kiln"
             )
         with self._tx() as db:
+            # Another process or thread may have migrated while we waited for the lock.
+            version = db.execute("PRAGMA user_version").fetchone()[0]
+            if version == SCHEMA_VERSION:
+                return
             # Not executescript(): it commits on its own and would break the transaction.
             if version == 0:
                 for stmt in _split_sql(_SCHEMA):
