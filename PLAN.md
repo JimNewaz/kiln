@@ -253,7 +253,8 @@ kiln/  (repo)
 - [x] Terminal app (`kiln/tui`): menu, request screen with the agent lineup, live run screen (one card per agent with live tool calls, approval panel, log), diff view, merge, job history, Set up agents (models, effort, internet, pauses, project checks)
 - [x] Verified live: Bug fix on a planted timezone bug: validator found the root cause and reproduced it → pause → fixer fixed it and added 2 tests → checks passed → reviewer approved; 64s, $0.25
 - [ ] Live runs of Build a feature, Security check and Review a branch
-- [ ] Dependencies inside the sandbox (node_modules, venvs, package caches) so real projects' checks can run
+- [x] Real projects: project picker for folders of projects; node_modules as a throwaway overlay, venvs read-only at their own path, toolchains from $HOME (nvm, uv...) shared read-only, Kiln's own env and secret folders never shared; suggested checks; baseline checks so already-failing tests don't send work back; blocked websites named, with an allowed-websites setting; uncommitted-changes warning. Verified live on a copy of perfume-calendar's backend (71 pytest tests, real venv): planted spray-count bug → validator → fixer + new test → reviewer approved; 107s, $0.31. Frontend lint and build pass in the sandbox with the real node_modules untouched
+- [ ] Per-test baseline (a check that already fails can still hide a new failure in the same command)
 
 **Progress (2026-11-30), pulled forward from Phase 1:**
 - [x] Goals: `kiln go "<goal>"`, with the planner (read-only, on a clean snapshot) producing validated tasks with dependencies; needs-human items are never run

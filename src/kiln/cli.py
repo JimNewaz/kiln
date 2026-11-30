@@ -19,7 +19,7 @@ from kiln.blobs import BlobStore
 from kiln.paths import RepoPaths
 from kiln.pipeline import Agents, GoOutcome, go
 from kiln.runner import RunError, run_task
-from kiln.sandbox import BwrapSandbox, NoSandbox, Sandbox
+from kiln.sandbox import Sandbox
 from kiln.state import InvalidTransition, Size, StaleState, Store, TaskState, UnknownTask
 from kiln.watch import Watcher
 
@@ -45,11 +45,10 @@ def _store(repo: Path) -> Store:
     return Store(_paths(repo).db)
 
 
-def make_sandbox(conf: cfg.KilnConfig) -> Sandbox:
-    sb = conf.sandbox
-    if sb.kind == "none":
-        return NoSandbox()
-    return BwrapSandbox(sb.allow_hosts, credentials=sb.credentials)
+def make_sandbox(conf: cfg.KilnConfig, repo: Path | None = None) -> Sandbox:
+    from kiln.jobs import make_sandbox as _make
+
+    return _make(conf, repo=repo)
 
 
 def make_agent(conf: cfg.KilnConfig, role: str, sandbox: Sandbox) -> AgentAdapter:
@@ -75,14 +74,28 @@ def main(ctx: typer.Context, repo: RepoOpt = Path(".")) -> None:
     """Open the Kiln app (fix a bug, build a feature, ...) when run with no command."""
     if ctx.invoked_subcommand is not None:
         return
+    from kiln.project import child_projects
+
     paths = RepoPaths.for_repo(repo)
+    if not (paths.root / ".git").exists() and not _is_git(paths.root):
+        children = child_projects(paths.root)
+        if not children:
+            raise _fail(
+                f"{paths.root} isn't a git project.\n"
+                "Run kiln inside your project folder (if it's new: git init, then commit once)."
+            )
+        typer.echo(f"{paths.root.name} holds {len(children)} projects:")
+        for n, child in enumerate(children, 1):
+            typer.echo(f"  {n}. {child.name}")
+        pick = typer.prompt("Which one?", type=int, default=1)
+        if not 1 <= pick <= len(children):
+            raise _fail("no such project")
+        repo = children[pick - 1]
+        paths = RepoPaths.for_repo(repo)
     try:
         git.head(paths.root)
     except git.GitError:
-        raise _fail(
-            f"{paths.root} isn't a git project with at least one commit yet.\n"
-            "Run kiln inside your project folder (git init && git commit first if it's new)."
-        ) from None
+        raise _fail(f"{paths.root} has no commits yet; commit once, then run kiln.") from None
     try:
         cfg.load(paths.config)
     except cfg.ConfigError as e:
@@ -90,6 +103,14 @@ def main(ctx: typer.Context, repo: RepoOpt = Path(".")) -> None:
     from kiln.tui.app import run_tui
 
     run_tui(repo)
+
+
+def _is_git(path: Path) -> bool:
+    try:
+        git.git(path, "rev-parse", "--git-dir")
+    except git.GitError:
+        return False
+    return True
 
 
 @app.command("list")
@@ -158,7 +179,7 @@ def doctor(repo: RepoOpt = Path(".")) -> None:
     except cfg.ConfigError as e:
         line(False, "kiln.yaml", str(e))
         conf = cfg.KilnConfig()
-    sandbox = make_sandbox(conf)
+    sandbox = make_sandbox(conf, paths.root)
     good, detail = sandbox.available()
     if sandbox.name == "none":
         line(False, "sandbox", "sandbox.kind is none: agents run on your host (unsafe)")
@@ -267,7 +288,7 @@ def ask(
         raise _fail(f"no role {role!r} in kiln.yaml")
     rc = conf.roles[role]
     budget = min(budget, conf.budget.per_task_usd)
-    adapter = get_adapter(rc.agent, sandbox=make_sandbox(conf))
+    adapter = get_adapter(rc.agent, sandbox=make_sandbox(conf, paths.root))
     req = AgentRequest(
         prompt=question,
         cwd=paths.root,
@@ -336,7 +357,7 @@ def run(
     """
     paths = _paths(repo)
     conf = cfg.load(paths.config)
-    sandbox = make_sandbox(conf)
+    sandbox = make_sandbox(conf, paths.root)
     adapter = make_agent(conf, "coder", sandbox)
     reviewer = make_agent(conf, "reviewer", sandbox)
     with Store(paths.db) as store:
@@ -395,7 +416,7 @@ def go_cmd(
 
     paths = _paths(repo)
     conf = cfg.load(paths.config)
-    sandbox = make_sandbox(conf)
+    sandbox = make_sandbox(conf, paths.root)
     ok, why = sandbox.available()
     if not ok:
         raise _fail(f"sandbox unavailable: {why} (see `kiln doctor`)")

@@ -43,6 +43,7 @@ from kiln import workflow as wfmod
 from kiln.jobs import Decision, JobOutcome, StageResult, run_job
 from kiln.jobview import JobView, StageView
 from kiln.paths import RepoPaths
+from kiln.project import suggest_checks, uncommitted
 from kiln.state import Job, Store
 from kiln.workflow import Stage, Workflow
 
@@ -136,6 +137,8 @@ class KilnApp(App[None]):
     #stages { height: auto; max-height: 14; }
     #checks { height: 6; border: round $panel; }
     .hint { color: $text-muted; }
+    .note { margin: 0 0 1 0; height: auto; }
+    #hosts { margin-bottom: 1; }
     #confirm { width: 70; height: auto; border: double $warning; padding: 1 2;
                background: $surface; }
     ModalScreen { align: center middle; }
@@ -161,12 +164,16 @@ class KilnApp(App[None]):
 
 
 class HomeScreen(Screen[None]):
-    BINDINGS: ClassVar[list[BindingType]] = [Binding("q", "app.quit", "Quit")]
+    BINDINGS: ClassVar[list[BindingType]] = [
+        Binding("q", "app.quit", "Quit"),
+        Binding("c", "use_checks", "Use suggested checks"),
+    ]
 
     def compose(self) -> ComposeResult:
         yield Header()
         with VerticalScroll(id="home"):
             yield Static("▲ kiln  ·  your AI team, safely sandboxed", classes="banner")
+            yield Static(id="checks-note", classes="note")
             yield Label("What do you want to do?", classes="question")
             yield OptionList(id="menu")
             yield Label("Recent jobs  (Enter to open)", classes="section")
@@ -195,11 +202,50 @@ class HomeScreen(Screen[None]):
         table = self.query_one("#recent", DataTable)
         table.add_columns("#", "job", "what", "state", "when")
         self.refresh_recent()
+        self.refresh_checks_note()
         menu.highlighted = 0
         menu.focus()
 
     def on_screen_resume(self) -> None:
         self.refresh_recent()
+        self.refresh_checks_note()
+
+    def refresh_checks_note(self) -> None:
+        app = kiln_app(self)
+        note = self.query_one("#checks-note", Static)
+        self.suggested = [] if app.conf.checks else suggest_checks(app.paths.root)
+        if app.conf.checks:
+            note.update(Text("✓ checks: " + "  ·  ".join(app.conf.checks), style="dim green"))
+        elif self.suggested:
+            note.update(
+                Text.assemble(
+                    ("⚠ No checks set, so Kiln can't prove a change works. ", "bold yellow"),
+                    "Suggested from your project: ",
+                    (" · ".join(self.suggested), "bold"),
+                    ("\n   Press c to use them (change them any time in Set up agents).", "yellow"),
+                )
+            )
+        else:
+            note.update(
+                Text(
+                    "⚠ No checks set: add your test command in Set up agents.", style="bold yellow"
+                )
+            )
+        self.refresh_bindings()
+
+    def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        if action == "use_checks":
+            return bool(getattr(self, "suggested", []))
+        return True
+
+    def action_use_checks(self) -> None:
+        app = kiln_app(self)
+        if not self.suggested:
+            return
+        conf = app.conf
+        app.paths.config.write_text(cfg.dump(conf.model_copy(update={"checks": self.suggested})))
+        self.notify("Saved: " + ", ".join(self.suggested))
+        self.refresh_checks_note()
 
     def refresh_recent(self) -> None:
         app = kiln_app(self)
@@ -253,6 +299,19 @@ class InputScreen(Screen[None]):
             yield Static(Text(f"{self.wf.icon}  {self.wf.title}", style="bold"))
             yield Static(Text(self.wf.description, style="dim"))
             yield Static(lineup(self.wf), id="lineup")
+            dirty = uncommitted(kiln_app(self).paths.root)
+            if dirty and self.wf.input.kind != "branch":
+                shown = ", ".join(dirty[:3]) + (
+                    f" and {len(dirty) - 3} more" if len(dirty) > 3 else ""
+                )
+                yield Static(
+                    Text(
+                        f"⚠ You have uncommitted changes ({shown}). The agents start from "
+                        "your last commit and won't see them.",
+                        style="yellow",
+                    ),
+                    classes="note",
+                )
             yield Label(self.wf.input.label, classes="question")
             if self.wf.input.kind == "branch":
                 yield OptionList(id="branches")
@@ -717,6 +776,11 @@ class SetupScreen(Screen[None]):
                     classes="question",
                 )
                 yield TextArea(id="checks", show_line_numbers=False)
+                yield Label(
+                    "Websites agents and checks may reach (besides Anthropic), comma separated",
+                    classes="question",
+                )
+                yield Input(id="hosts", placeholder="e.g. api.open-meteo.com, *.example.com")
                 yield Static(
                     Text(
                         "e.g. npm test   ·   uv run pytest   ·   cargo test. Saved with ctrl+s.",
@@ -734,7 +798,12 @@ class SetupScreen(Screen[None]):
             menu.add_option(Option(f"{w.icon} {w.title}", id=w.name))
         table = self.query_one("#stages", DataTable)
         table.add_columns("on", "agent", "model", "effort", "can", "internet", "asks you")
-        self.query_one("#checks", TextArea).text = "\n".join(app.conf.checks)
+        conf = app.conf
+        self.query_one("#checks", TextArea).text = "\n".join(
+            conf.checks or suggest_checks(app.paths.root)
+        )
+        extra = [h for h in conf.sandbox.allow_hosts if h != "api.anthropic.com"]
+        self.query_one("#hosts", Input).value = ", ".join(extra)
         self.current = next(iter(self.wfs))
         menu.highlighted = 0
         self.draw()
@@ -818,9 +887,22 @@ class SetupScreen(Screen[None]):
                 for c in self.query_one("#checks", TextArea).text.splitlines()
                 if c.strip()
             ]
+            hosts = ["api.anthropic.com"] + [
+                h.strip()
+                for h in self.query_one("#hosts", Input).value.split(",")
+                if h.strip() and h.strip() != "api.anthropic.com"
+            ]
             conf = app.conf
-            if checks != conf.checks:
-                app.paths.config.write_text(cfg.dump(conf.model_copy(update={"checks": checks})))
+            new = conf.model_copy(
+                update={
+                    "checks": checks,
+                    "sandbox": cfg.SandboxConfig.model_validate(
+                        {**conf.sandbox.model_dump(), "allow_hosts": hosts}
+                    ),
+                }
+            )
+            if new != conf:
+                app.paths.config.write_text(cfg.dump(new))
         except (ValueError, cfg.ConfigError) as e:
             self.notify(f"Not saved: {e}", severity="error", timeout=10)
             return

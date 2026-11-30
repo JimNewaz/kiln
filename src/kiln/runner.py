@@ -51,6 +51,8 @@ class CheckResult:
     output_tail: str
     output_blob: str | None
     timed_out: bool = False
+    network_denied: list[str] = field(default_factory=list)
+    failed_before: bool = False  # it already failed before the agents changed anything
 
     @property
     def passed(self) -> bool:
@@ -461,12 +463,15 @@ def run_check(
     timeout_s: int,
     *,
     job_id: int | None = None,
+    kind: str = "check",
 ) -> CheckResult:
+    """Run one check in the sandbox. ``kind="baseline"`` marks a run before any change."""
     started = time.monotonic()
     timed_out = False
     exit_code: int | None = None
+    denied: list[str] = []
     store.record(
-        "check.start", actor=ACTOR, task_id=task_id, data={"command": command, "job_id": job_id}
+        f"{kind}.start", actor=ACTOR, task_id=task_id, data={"command": command, "job_id": job_id}
     )
     with tempfile.TemporaryFile() as output, sandbox.session(worktree) as box:
         argv = box.wrap(["/bin/sh", "-c", command])
@@ -486,11 +491,14 @@ def run_check(
             timed_out = True
         output.seek(0)
         raw = output.read()
+        denied = sorted({d.split(" ")[0] for d in box.net.denied})
     digest = BlobStore(paths.blobs).put_bytes(raw) if raw else None
     tail = raw[-4000:].decode("utf-8", errors="replace")
-    check = CheckResult(command, exit_code, time.monotonic() - started, tail, digest, timed_out)
+    check = CheckResult(
+        command, exit_code, time.monotonic() - started, tail, digest, timed_out, denied
+    )
     store.record(
-        "check.result",
+        f"{kind}.result",
         actor=ACTOR,
         task_id=task_id,
         data={
@@ -501,6 +509,7 @@ def run_check(
             "duration_s": round(check.duration_s, 1),
             "output": digest,
             "job_id": job_id,
+            "network_denied": denied[:20],
         },
     )
     return check

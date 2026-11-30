@@ -17,6 +17,7 @@ The job's branch (``kiln/<prefix>-<id>``) holds the result; the human merges it.
 
 from __future__ import annotations
 
+import functools
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -30,6 +31,8 @@ from kiln.config import KilnConfig
 from kiln.paths import RepoPaths
 from kiln.runner import MIN_BUDGET_USD, CheckResult, run_agent, run_check
 from kiln.sandbox import BwrapSandbox, NoSandbox, Sandbox, SandboxError
+from kiln.sandbox.deps import Shares
+from kiln.sandbox.deps import detect as detect_shares
 from kiln.state import Job, Store
 from kiln.workflow import Stage, Workflow
 
@@ -79,12 +82,20 @@ class JobOutcome:
     cost_usd: float = 0.0
 
 
-def make_sandbox(conf: KilnConfig, *, internet: bool = False) -> Sandbox:
+def make_sandbox(conf: KilnConfig, *, internet: bool = False, repo: Path | None = None) -> Sandbox:
+    """The sandbox for one agent or check. With ``repo``, the project's installed
+    dependencies and tools (node_modules, venvs, nvm's node...) are shared into it."""
     sb = conf.sandbox
     if sb.kind == "none":
         return NoSandbox()
     hosts = [*sb.allow_hosts, "*"] if internet else sb.allow_hosts
-    return BwrapSandbox(hosts, credentials=sb.credentials)
+    shares = _shares(repo.resolve()) if (repo is not None and sb.share_deps) else None
+    return BwrapSandbox(hosts, credentials=sb.credentials, share_from=repo, shares=shares)
+
+
+@functools.lru_cache(maxsize=8)
+def _shares(repo: Path) -> Shares:
+    return detect_shares(repo)
 
 
 def tools_for(stage: Stage) -> tuple[tuple[str, ...], tuple[str, ...]]:
@@ -139,6 +150,7 @@ def build_prompt(
     diff: str,
     checks: list[CheckResult],
     feedback: str | None,
+    baseline_failed: set[str] | None = None,
 ) -> str:
     parts = [f"# {wf.title}\n\n## The request\n{request.strip()}"]
     if notes:
@@ -152,12 +164,25 @@ def build_prompt(
             parts.append(
                 f"### {r.title} (verdict: {r.verdict})\n{r.summary}\n\n{r.details[:MAX_DETAILS]}"
             )
+    if baseline_failed:
+        parts.append(
+            "## Checks that already failed before any change\n"
+            + "\n".join(f"- `{c}`" for c in sorted(baseline_failed))
+            + "\nThese failures aren't caused by this job. Don't try to fix them unless the "
+            "request is about them."
+        )
     if diff.strip():
         cut = diff[:MAX_DIFF] + ("\n... (diff truncated)" if len(diff) > MAX_DIFF else "")
         parts.append(f"## The change so far (git diff)\n```diff\n{cut}\n```")
     if checks:
-        lines = [f"- `{c.command}`: {'passed' if c.passed else 'FAILED'}" for c in checks]
-        failed = [c for c in checks if not c.passed]
+
+        def state(c: CheckResult) -> str:
+            if c.passed:
+                return "passed"
+            return "failed (it already failed before this change)" if c.failed_before else "FAILED"
+
+        lines = [f"- `{c.command}`: {state(c)}" for c in checks]
+        failed = [c for c in checks if not c.passed and not c.failed_before]
         text = "## Latest check results\n" + "\n".join(lines)
         for c in failed:
             text += f"\n\nOutput of `{c.command}` (end):\n```\n{c.output_tail[-3000:]}\n```"
@@ -235,6 +260,32 @@ def run_job(
         return out
     out.job = store.update_job(job.id, base=base, branch=out.branch)
 
+    # What already fails before any agent touches the code, so agents aren't blamed for it.
+    baseline_failed: set[str] = set()
+    if writes and conf.checks and wf.input.kind != "branch":
+        try:
+            for cmd in conf.checks:
+                c = run_check(
+                    store,
+                    paths,
+                    make_sandbox(conf, repo=repo),
+                    worktree,
+                    None,
+                    cmd,
+                    conf.check_timeout_s,
+                    job_id=job.id,
+                    kind="baseline",
+                )
+                if not c.passed:
+                    baseline_failed.add(cmd)
+        except (SandboxError, OSError) as e:
+            out.job = store.update_job(job.id, state="failed", summary=f"sandbox: {e}")
+            git.remove_worktree(repo, worktree)
+            if out.branch:
+                git.delete_branch(repo, out.branch)
+            return out
+        git.discard_changes(worktree)
+
     get = adapters or _default_adapter(store, job)
     stages = wf.active
     history: list[StageResult] = []
@@ -255,7 +306,15 @@ def run_job(
 
             diff = git.diff(worktree, base) if (committed or wf.input.kind == "branch") else ""
             prompt = build_prompt(
-                wf, stage, request, history, notes, diff, out.checks, feedback.pop(stage.id, None)
+                wf,
+                stage,
+                request,
+                history,
+                notes,
+                diff,
+                out.checks,
+                feedback.pop(stage.id, None),
+                baseline_failed,
             )
             result = _run_stage(
                 store,
@@ -290,7 +349,7 @@ def run_job(
                             run_check(
                                 store,
                                 paths,
-                                make_sandbox(conf),
+                                make_sandbox(conf, repo=paths.root),
                                 worktree,
                                 None,
                                 cmd,
@@ -299,8 +358,13 @@ def run_job(
                             )
                             for cmd in conf.checks
                         ]
-                        if not all(c.passed for c in out.checks):
-                            names = ", ".join(c.command for c in out.checks if not c.passed)
+                        for c in out.checks:
+                            c.failed_before = not c.passed and c.command in baseline_failed
+                        new_failures = [
+                            c for c in out.checks if not c.passed and not c.failed_before
+                        ]
+                        if new_failures:
+                            names = ", ".join(c.command for c in new_failures)
                             if rounds.get(stage.id, 0) >= stage.max_rounds:
                                 raise _Stop(
                                     "stopped",
@@ -394,7 +458,7 @@ def _run_stage(
     round_no: int,
 ) -> StageResult:
     tools, deny = tools_for(stage)
-    adapter = get(stage, make_sandbox(conf, internet=stage.internet))
+    adapter = get(stage, make_sandbox(conf, internet=stage.internet, repo=paths.root))
     store.record(
         "stage.start",
         actor=ACTOR,

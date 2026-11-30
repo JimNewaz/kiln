@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Literal
 
 from kiln.sandbox.base import SandboxError, SandboxSession
+from kiln.sandbox.deps import Shares
 from kiln.sandbox.proxy import EgressProxy
 
 BRIDGE = Path(__file__).with_name("bridge.py")
@@ -53,6 +54,8 @@ class BwrapSandbox:
         rw_binds: Iterable[Path] = (),
         proxy_port: int = 3128,
         bwrap: str = "bwrap",
+        share_from: Path | None = None,
+        shares: Shares | None = None,
     ) -> None:
         self.allow_hosts = list(allow_hosts)
         self.credentials = credentials
@@ -60,6 +63,11 @@ class BwrapSandbox:
         self.rw_binds = [Path(p) for p in rw_binds]
         self.proxy_port = proxy_port
         self.bwrap = bwrap
+        # The main checkout whose installed dependencies (node_modules, venvs) a job's
+        # fresh checkout should see; see kiln.sandbox.deps.
+        self.share_from = share_from.resolve() if share_from else None
+        self.shares = shares or Shares()
+        self._overlay_ok: bool | None = None
 
     def available(self) -> tuple[bool, str]:
         exe = shutil.which(self.bwrap)
@@ -76,6 +84,20 @@ class BwrapSandbox:
             hint = " (unprivileged user namespaces may be disabled)" if out.stderr else ""
             return False, f"bwrap can't create a sandbox: {out.stderr.strip()}{hint}"
         return True, exe
+
+    def overlay_supported(self) -> bool:
+        """Whether bwrap can give a throwaway writable layer (overlayfs in user namespaces)."""
+        if self._overlay_ok is None:
+            # Paths are inside the probe's own empty sandbox, not the host's /tmp.
+            probe = [self.bwrap, "--unshare-all", "--die-with-parent", *self._system_binds(),
+                     "--tmpfs", "/tmp", "--overlay-src", "/usr", "--tmp-overlay",  # noqa: S108
+                     "/tmp/probe", "true"]  # fmt: skip  # noqa: S108
+            try:
+                out = subprocess.run(probe, capture_output=True, timeout=30, check=False)
+                self._overlay_ok = out.returncode == 0
+            except (OSError, subprocess.TimeoutExpired):
+                self._overlay_ok = False
+        return self._overlay_ok
 
     @staticmethod
     def _system_binds() -> list[str]:
@@ -154,6 +176,7 @@ class BwrapSandbox:
         for p in self.rw_binds:
             a += ["--bind", str(p), str(p)]
         a += ["--bind", str(workdir), str(workdir)]
+        a += self._share_args(workdir)
         if self.credentials == "subscription":
             a += ["--ro-bind", str(login), str(login)]
         a += ["--ro-bind", str(BRIDGE), "/kiln/bridge.py", "--bind", str(net_dir), "/kiln/net"]
@@ -161,7 +184,7 @@ class BwrapSandbox:
             a += ["--file", str(key_fd), "/kiln/api_key"]
         env = {
             "HOME": str(home),
-            "PATH": "/usr/local/bin:/usr/bin:/bin",
+            "PATH": ":".join([*self.shares.path, "/usr/local/bin", "/usr/bin", "/bin"]),
             "LANG": "C.UTF-8",
             "TERM": "dumb",
             "HTTPS_PROXY": proxy_url,
@@ -170,10 +193,41 @@ class BwrapSandbox:
             "http_proxy": proxy_url,
             "NO_PROXY": "localhost,127.0.0.1",
             "no_proxy": "localhost,127.0.0.1",
+            # No update checks, audits or funding pings from npm: they'd only be blocked.
+            "npm_config_update_notifier": "false",
+            "npm_config_audit": "false",
+            "npm_config_fund": "false",
+            "NO_UPDATE_NOTIFIER": "1",
+            "CI": "1",  # tools stay non-interactive (no watch mode, no prompts)
         }
         for k, v in env.items():
             a += ["--setenv", k, v]
         a += ["--chdir", str(workdir), "--"]
+        return a
+
+    def _share_args(self, workdir: Path) -> list[str]:
+        a: list[str] = []
+        for p in self.shares.ro_binds:
+            if p.exists():
+                a += ["--ro-bind", str(p), str(p)]
+        src_root = self.share_from
+        if src_root is None:
+            return a
+        same = workdir == src_root
+        for rel in self.shares.venvs:
+            src = src_root / rel
+            if src.is_dir() and not same:  # same path as on the host: venvs hold absolute paths
+                a += ["--ro-bind", str(src), str(src)]
+        for rel in self.shares.overlays:
+            src, dest = src_root / rel, workdir / rel
+            # An empty folder is a mount point left by an earlier run; one with content
+            # means the checkout has its own copy.
+            if not src.is_dir() or same or (dest.is_dir() and any(dest.iterdir())):
+                continue
+            if self.overlay_supported():
+                a += ["--overlay-src", str(src), "--tmp-overlay", str(dest)]
+            else:
+                a += ["--ro-bind", str(src), str(dest)]
         return a
 
 
