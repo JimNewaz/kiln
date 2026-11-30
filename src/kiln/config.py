@@ -106,6 +106,11 @@ class KilnConfig(_Strict):
     roles: dict[str, RoleConfig] = Field(default_factory=_default_roles)
     gates: list[Gate] = Field(default_factory=_default_gates)
     max_changed_files: int = Field(default=30, ge=1)
+    # Commands that verify a change (format, lint, tests), run by Kiln inside the
+    # sandbox after the coder finishes. Kiln runs them itself instead of trusting
+    # the agent's word. Without any, a change can't be verified and needs a human.
+    checks: list[str] = Field(default_factory=list)
+    check_timeout_s: int = Field(default=900, ge=10)
     risk: Risk = Field(default_factory=Risk)
     storage: Storage = Field(default_factory=Storage)
     sandbox: SandboxConfig = Field(default_factory=SandboxConfig)

@@ -1,0 +1,87 @@
+"""Git helpers. Every call runs with hooks and signing turned off.
+
+Hooks are off because Kiln runs git on the host against a tree an agent just
+wrote. A hook (or a pre-commit config the agent added) would execute
+agent-controlled code outside the sandbox.
+"""
+
+from __future__ import annotations
+
+import subprocess
+from pathlib import Path
+
+KILN_AUTHOR = ("Kiln", "kiln@localhost")
+# Build caches and editor files an agent may leave behind (pyc, node_modules...).
+DEFAULT_IGNORE = Path(__file__).with_name("default.gitignore")
+
+_SAFE = [
+    "-c", "core.hooksPath=/dev/null",
+    "-c", "commit.gpgsign=false",
+    "-c", "core.fsmonitor=false",
+]  # fmt: skip
+
+
+class GitError(Exception):
+    pass
+
+
+def git(cwd: Path, *args: str, check: bool = True) -> str:
+    out = subprocess.run(
+        ["git", *_SAFE, "-C", str(cwd), *args],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if check and out.returncode != 0:
+        raise GitError(f"git {' '.join(args)}: {out.stderr.strip() or out.stdout.strip()}")
+    return out.stdout.strip()
+
+
+def head(repo: Path) -> str:
+    try:
+        return git(repo, "rev-parse", "--verify", "HEAD")
+    except GitError as e:
+        raise GitError(f"{repo} has no commits yet; make one first") from e
+
+
+def branch_exists(repo: Path, branch: str) -> bool:
+    return bool(git(repo, "branch", "--list", branch))
+
+
+def add_worktree(repo: Path, path: Path, branch: str, base: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    git(repo, "worktree", "add", "--quiet", "-b", branch, str(path), base)
+
+
+def remove_worktree(repo: Path, path: Path) -> None:
+    git(repo, "worktree", "remove", "--force", str(path), check=False)
+    git(repo, "worktree", "prune", check=False)
+
+
+def delete_branch(repo: Path, branch: str) -> None:
+    git(repo, "branch", "-D", branch, check=False)
+
+
+_IGNORE = ("-c", f"core.excludesFile={DEFAULT_IGNORE}")
+
+
+def changed_files(worktree: Path) -> list[str]:
+    """Paths changed in the worktree, including new untracked files.
+
+    The repo's .gitignore applies, plus Kiln's default ignore list for caches.
+    """
+    git(worktree, *_IGNORE, "add", "--all", "--intent-to-add")
+    out = git(worktree, "diff", "--name-only", "HEAD")
+    return [line for line in out.splitlines() if line]
+
+
+def commit_all(worktree: Path, message: str) -> str:
+    name, email = KILN_AUTHOR
+    git(worktree, *_IGNORE, "add", "--all")
+    git(
+        worktree,
+        "-c", f"user.name={name}",
+        "-c", f"user.email={email}",
+        "commit", "--quiet", "--no-verify", "-m", message,
+    )  # fmt: skip
+    return git(worktree, "rev-parse", "HEAD")

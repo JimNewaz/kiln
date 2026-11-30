@@ -9,16 +9,15 @@ Kiln plans, writes tests, codes, reviews and prepares pull requests with LLM cod
 - **Real gates.** Tests are written from the spec before code, a reviewer from a different vendor checks the work, and placeholder CI that only runs `echo` is detected (in progress).
 - **Safe defaults.** Autonomy level **L1**: Kiln prepares PRs, and you merge.
 
-> **Status: pre-alpha (Phase 0).** The state machine, event log, config, blob store, sandbox and Claude adapter work. Kiln can't run a task end to end yet. See [PLAN.md](PLAN.md) for the roadmap.
+> **Status: pre-alpha (Phase 0).** `kiln run` takes a small task to a checked, local branch. Not built yet: pushing and opening a PR on GitHub, the planner and test-writer (for feature-size tasks), and the reviewer. See [PLAN.md](PLAN.md) for the roadmap.
 
-## Install (development)
+## Install
 
-You need Python 3.12+ and [uv](https://docs.astral.sh/uv/).
+You need Linux, Python 3.12+, [uv](https://docs.astral.sh/uv/), [bubblewrap](https://github.com/containers/bubblewrap), and [Claude Code](https://claude.com/claude-code) installed and logged in. You don't need to open Claude Code: Kiln starts it in the background, inside the sandbox.
 
 ```bash
 git clone https://github.com/JimNewaz/kiln && cd kiln
-uv sync
-uv run kiln --help
+uv tool install --editable .     # puts `kiln` on your PATH
 ```
 
 ## Try it
@@ -34,6 +33,43 @@ kiln log                        # append-only event log
 kiln ask "What does this repo do?"   # read-only agent call: Read/Grep/Glob only, $0.50 cap
 kiln storage                    # disk used by the log and transcripts
 ```
+
+## Run a task
+
+Tell Kiln how to check your project by adding the commands to `kiln.yaml`:
+
+```yaml
+checks:
+- python3 -m unittest -q        # or: npm test, cargo test, uv run pytest ...
+```
+
+Then:
+
+```bash
+kiln task add "Add a subtract function" --body "subtract(a, b) in calc.py, with a test" --size small
+kiln run 1
+```
+
+What happens:
+
+1. Kiln makes a fresh copy of the project on a new branch, `kiln/task-1`.
+2. The coder agent (Claude) makes the change inside the sandbox. It can't run git, reach the internet, or see your files.
+3. Kiln commits the change as "Kiln", with git hooks off, so nothing the agent wrote runs on your machine.
+4. Kiln runs your `checks` itself, inside the sandbox. It doesn't take the agent's word for it.
+5. The task ends in one of these states:
+   - `merge_ready`: the checks passed.
+   - `changes_requested`: a check failed.
+   - `needs_human`: there are no checks, or the change is too big.
+   - `blocked`: the agent failed or changed nothing.
+
+Review and merge it yourself:
+
+```bash
+git diff main..kiln/task-1
+git merge --squash kiln/task-1
+```
+
+For now, `kiln run` handles `trivial` and `small` tasks. `feature` tasks need the planner and test-writer, which arrive in Phase 1.
 
 ## The sandbox
 

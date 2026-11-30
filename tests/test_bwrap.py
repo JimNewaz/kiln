@@ -203,3 +203,43 @@ def test_adapter_runs_inside_sandbox(fake_home: Path, workdir: Path, tmp_path: P
     assert r.ok, r.error
     assert r.sandbox == "bwrap"
     assert r.text == "answer to: hello"
+
+
+def test_kiln_run_inside_sandbox(fake_home: Path, tmp_path: Path, kiln_home: Path) -> None:
+    """The coder and the checks both run in the sandbox; Kiln commits on the host."""
+    from kiln import config as cfg
+    from kiln import git
+    from kiln.paths import RepoPaths
+    from kiln.runner import run_task
+    from kiln.state import Store, TaskState
+
+    exe = tmp_path / "bin" / "claude"
+    exe.parent.mkdir()
+    exe.write_text(FAKE.read_text().replace("#!/usr/bin/env python3", "#!/usr/bin/python3", 1))
+    exe.chmod(0o755)
+
+    repo = tmp_path / "proj"
+    repo.mkdir()
+    sh = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t"]
+    subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+    (repo / ".fake_mode").write_text("edit")
+    subprocess.run([*sh, "add", "-A"], check=True)
+    subprocess.run([*sh, "commit", "-q", "-m", "init"], check=True)
+
+    paths = RepoPaths.for_repo(repo)
+    paths.ensure()
+    conf = cfg.KilnConfig.model_validate(
+        # The second check proves checks are sandboxed: the host's ~/.ssh isn't there.
+        {"checks": ["test -f HELLO.txt", f"test ! -e {fake_home}/.ssh/id_ed25519"]}
+    )
+    sandbox = BwrapSandbox(["api.anthropic.com"])
+    with Store(paths.db) as store:
+        t = store.add_task("Say hello")
+        out = run_task(store, paths, conf, t.id, ClaudeAdapter(str(exe), sandbox=sandbox),
+                       sandbox, timeout_s=60)  # fmt: skip
+    assert out.task.state == TaskState.MERGE_READY, (
+        out.reason,
+        [c.output_tail for c in out.checks],
+    )
+    assert out.agent is not None and out.agent.sandbox == "bwrap"
+    assert git.git(repo, "show", "kiln/task-1:HELLO.txt") == "hello from the coder"

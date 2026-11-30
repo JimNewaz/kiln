@@ -236,7 +236,8 @@ kiln/  (repo)
 - [x] bwrap sandbox: empty home, read-only login file, cleared env, no network except an allowlisting egress proxy (CONNECT-only, internal addresses refused, denials logged); API-key mode via fd. Verified live: Claude Code ran inside it, and its Datadog telemetry was blocked
 - [ ] Docker/Podman sandbox (macOS and stronger isolation)
 - [ ] GitHub host via GitHub App (bot identity)
-- [ ] `kiln run <task>`: worktree, coder in sandbox, draft PR
+- [x] `kiln run <task>` (local): worktree on `kiln/task-N`, coder in the sandbox, Kiln commits on the host (hooks off, default ignore list for caches), Kiln runs `checks` in the sandbox, task ends `merge_ready` / `changes_requested` / `needs_human` / `blocked`. Verified live: real coder added a function and a test, checks passed, $0.055
+- [ ] Push and open a draft PR as the GitHub App (needs the App)
 
 ### Phase 1: MVP, L1 (week 3–5)
 - Roles: planner, test-writer, coder, reviewer, fixer. Fast lanes.

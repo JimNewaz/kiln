@@ -9,7 +9,11 @@ import os
 import sys
 import time
 
-mode = os.environ.get("FAKE_CLAUDE_MODE", "success")
+mode = os.environ.get("FAKE_CLAUDE_MODE", "")
+if not mode and os.path.exists(".fake_mode"):  # lets tests pick a mode inside the sandbox
+    with open(".fake_mode") as f:
+        mode = f.read().strip()
+mode = mode or "success"
 prompt = sys.stdin.read()
 if record := os.environ.get("FAKE_CLAUDE_RECORD"):
     with open(record, "w") as f:
@@ -73,7 +77,20 @@ result = {
     },
 }
 
-if mode in ("success", "leak"):
+if mode == "edit":
+    with open("HELLO.txt", "w") as f:
+        f.write("hello from the coder\n")
+    # Junk a real run leaves behind; Kiln must not commit it.
+    os.makedirs("__pycache__", exist_ok=True)
+    with open("__pycache__/calc.cpython-314.pyc", "wb") as fb:
+        fb.write(b"\x00junk")
+    with open(".DS_Store", "wb") as fb:
+        fb.write(b"\x00")
+elif mode == "many":
+    for i in range(40):
+        with open(f"gen_{i}.txt", "w") as f:
+            f.write(f"{i}\n")
+if mode in ("success", "leak", "edit", "many"):
     emit(result)
 elif mode == "structured":
     emit({**result, "structured_output": {"tasks": 3}})
