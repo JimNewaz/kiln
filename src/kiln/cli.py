@@ -199,6 +199,7 @@ def ask(
         effort=rc.effort,
         budget_usd=budget,
         timeout_s=600,
+        tools=READ_ONLY_TOOLS,
         allowed_tools=READ_ONLY_TOOLS,
         disallowed_tools=("Bash", "Edit", "Write", "WebFetch", "WebSearch"),
     )
@@ -224,6 +225,9 @@ def ask(
                 "output_tokens": result.output_tokens,
                 "duration_s": round(result.duration_s, 1),
                 "tool_calls": result.tool_calls,
+                "num_turns": result.num_turns,
+                "permission_denials": result.permission_denials,
+                "inherited": result.inherited,
                 "transcript": digest,
             },
         )

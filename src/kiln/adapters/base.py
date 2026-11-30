@@ -23,10 +23,15 @@ class AgentRequest:
     timeout_s: float = 1800.0
     system_append: str | None = None
     json_schema: dict[str, Any] | None = None
+    # Built-in tools that exist at all in the session (None: the agent's default set).
+    tools: tuple[str, ...] | None = None
     # Tools the agent may use without asking. Anything else that would need a
     # permission prompt is denied, because nobody is there to answer it.
     allowed_tools: tuple[str, ...] = ()
     disallowed_tools: tuple[str, ...] = ()
+    # Isolated: don't load the user's personal setup (plugins, hooks, MCP
+    # connectors, skills, CLAUDE.md). Workers get only what Kiln gives them.
+    isolated: bool = True
 
 
 @dataclass
@@ -40,6 +45,11 @@ class AgentResult:
     duration_s: float = 0.0
     session_id: str | None = None
     tool_calls: dict[str, int] = field(default_factory=dict)
+    num_turns: int = 0
+    permission_denials: int = 0
+    # What the session loaded from outside Kiln, as reported by the agent at startup:
+    # counts of plugins, mcp_servers, skills, slash_commands and hooks.
+    inherited: dict[str, int] = field(default_factory=dict)
     error: str | None = None
     timed_out: bool = False
     over_budget: bool = False

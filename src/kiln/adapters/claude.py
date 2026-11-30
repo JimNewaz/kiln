@@ -7,6 +7,10 @@ Safety comes from flags the CLI enforces, not from prompt text:
 - ``--max-budget-usd``: the CLI stops spending at the task budget.
 - ``--no-session-persistence``: no second copy of the transcript in ``~/.claude``;
   Kiln keeps its own in the blob store.
+- Isolation (default): ``--safe-mode``, ``--strict-mcp-config`` and
+  ``--disable-slash-commands``, so the worker doesn't inherit the user's plugins,
+  hooks, MCP connectors (Gmail, Slack...), skills or CLAUDE.md. The startup event
+  is checked: an isolated run that still loaded MCP servers fails.
 - Never ``--dangerously-skip-permissions``.
 
 The prompt goes in on stdin, never on the command line, and no shell is involved.
@@ -58,6 +62,10 @@ class ClaudeAdapter:
             "--effort", req.effort,
             "--max-budget-usd", f"{req.budget_usd:.2f}",
         ]  # fmt: skip
+        if req.isolated:
+            argv += ["--safe-mode", "--strict-mcp-config", "--disable-slash-commands"]
+        if req.tools is not None:
+            argv += ["--tools", ",".join(req.tools)]
         if req.system_append:
             argv += ["--append-system-prompt", req.system_append]
         if req.json_schema is not None:
@@ -134,6 +142,8 @@ class ClaudeAdapter:
                 continue
             if not isinstance(event, dict):
                 continue
+            if event.get("type") == "system":
+                _note_startup(event, result)
             if event.get("type") == "assistant":
                 for block in _content(event):
                     if block.get("type") == "tool_use":
@@ -162,6 +172,9 @@ class ClaudeAdapter:
                 + int(usage.get("cache_creation_input_tokens") or 0)
             )
             result.output_tokens = int(usage.get("output_tokens") or 0)
+            result.num_turns = int(final.get("num_turns") or 0)
+            denials = final.get("permission_denials")
+            result.permission_denials = len(denials) if isinstance(denials, list) else 0
             text = final.get("result")
             result.text = text if isinstance(text, str) else ""
             structured = final.get("structured_output")
@@ -179,8 +192,13 @@ class ClaudeAdapter:
             final is not None and "budget" in str(final.get("subtype", ""))
         )
 
+        leaked_mcp = result.inherited.get("mcp_servers", 0)
         if result.timed_out:
             result.error = f"timed out after {req.timeout_s:.0f}s"
+        elif req.isolated and leaked_mcp:
+            result.error = (
+                f"isolation leak: the session loaded {leaked_mcp} MCP server(s) it wasn't given"
+            )
         elif final is None:
             result.error = f"no result event (exit {result.exit_code}): {err_tail or 'no stderr'}"
         elif final.get("is_error") or final.get("subtype") != "success":
@@ -192,6 +210,19 @@ class ClaudeAdapter:
         result.ok = result.error is None and result.exit_code == 0
         if not result.ok and result.error is None:
             result.error = f"exit {result.exit_code}: {err_tail or 'no stderr'}"
+
+
+_STARTUP_LISTS = ("plugins", "mcp_servers", "skills", "slash_commands")
+
+
+def _note_startup(event: dict[str, Any], result: AgentResult) -> None:
+    subtype = event.get("subtype")
+    if subtype == "hook_started":
+        result.inherited["hooks"] = result.inherited.get("hooks", 0) + 1
+    elif subtype == "init":
+        for key in _STARTUP_LISTS:
+            value = event.get(key)
+            result.inherited[key] = len(value) if isinstance(value, list) else 0
 
 
 def _content(event: dict[str, Any]) -> list[dict[str, Any]]:
