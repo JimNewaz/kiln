@@ -9,6 +9,7 @@ Allowlist entries:
 - ``api.anthropic.com``: that host, port 443
 - ``*.example.com``: any subdomain of example.com, port 443
 - ``host:8443``: that host and port
+- ``*``: any public host on port 443 (for agents allowed on the internet)
 - ``127.0.0.1:9000``: an IP literal, matched exactly. Names that resolve to
   private, loopback or link-local addresses are refused unless listed as IPs, so
   a public name can't be used to reach the local network.
@@ -57,6 +58,8 @@ class _Rule:
 
 def _parse_rule(entry: str) -> _Rule:
     entry = entry.strip().lower()
+    if entry == "*":
+        return _Rule("*", 443, True, False)
     host, _, port_s = entry.rpartition(":") if entry.count(":") == 1 else (entry, "", "")
     port = int(port_s) if port_s else 443
     wildcard = host.startswith("*.")
@@ -81,6 +84,8 @@ class Allowlist:
         for r in self.rules:
             if r.port != port:
                 continue
+            if r.host == "*":
+                return r
             if r.wildcard:
                 if host.endswith("." + r.host):
                     return r

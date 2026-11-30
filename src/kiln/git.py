@@ -100,3 +100,45 @@ def add_detached_worktree(repo: Path, path: Path, ref: str) -> None:
     """A read-only-ish snapshot of ``ref`` (no branch), e.g. for the planner."""
     path.parent.mkdir(parents=True, exist_ok=True)
     git(repo, "worktree", "add", "--quiet", "--detach", str(path), ref)
+
+
+def discard_changes(worktree: Path) -> None:
+    """Throw away uncommitted edits (used after stages that may only read or run)."""
+    git(worktree, "reset", "--hard", "--quiet", "HEAD")
+    git(worktree, "-c", f"core.excludesFile={DEFAULT_IGNORE}", "clean", "-fdq")
+
+
+def merge_base(repo: Path, a: str, b: str) -> str:
+    return git(repo, "merge-base", a, b)
+
+
+def default_base(repo: Path) -> str:
+    """The branch reviews compare against: main, else master, else HEAD."""
+    for name in ("main", "master"):
+        if branch_exists(repo, name):
+            return name
+    return "HEAD"
+
+
+def local_branches(repo: Path) -> list[str]:
+    out = git(
+        repo, "for-each-ref", "--sort=-committerdate", "--format=%(refname:short)", "refs/heads/"
+    )
+    return [b for b in out.splitlines() if b]
+
+
+def is_clean(repo: Path) -> bool:
+    return git(repo, "status", "--porcelain", "--untracked-files=no") == ""
+
+
+def current_branch(repo: Path) -> str:
+    return git(repo, "rev-parse", "--abbrev-ref", "HEAD")
+
+
+def squash_merge(repo: Path, branch: str, message: str) -> str:
+    """Squash-merge ``branch`` into the current checkout and commit it, as the user."""
+    if not is_clean(repo):
+        raise GitError("your checkout has uncommitted changes; commit or stash them first")
+    git(repo, "merge", "--squash", "--quiet", branch)
+    git(repo, "commit", "--quiet", "--no-verify", "-m", message)
+    return git(repo, "rev-parse", "HEAD")

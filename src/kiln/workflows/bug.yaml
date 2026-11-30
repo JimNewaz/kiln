@@ -1,0 +1,64 @@
+name: bug
+title: Fix a bug
+icon: "🐞"
+description: Validate the report, fix it with a test, then review the fix.
+input:
+  label: Paste the bug report or the client conversation
+  placeholder: "e.g. the client says the calendar shows yesterday's date after 6pm..."
+branch_prefix: bug
+stages:
+  - id: validator
+    title: Validator
+    model: opus
+    effort: high
+    access: run
+    internet: false
+    pause_after: true
+    instructions: |
+      Decide whether this bug report describes a real bug in this code.
+      - Find the code involved and read it. If you can, reproduce the problem
+        by running the existing tests or a small script. Don't edit project files.
+      - If it's real, explain the root cause (file and line) and propose a fix
+        in a few sentences: what to change, and what test would catch it.
+      - If it isn't a bug (expected behaviour, user error, a different system),
+        say why, in words the client would understand.
+      - If the report is too vague to decide, say exactly what information is missing.
+    verdicts:
+      valid: next
+      invalid: stop
+      unclear: stop
+
+  - id: fixer
+    title: Fixer
+    model: opus
+    effort: high
+    access: write
+    internet: false
+    instructions: |
+      Fix the bug the validator confirmed, following its root cause and proposed
+      fix unless you find it's wrong (then explain why and fix it properly).
+      - Make the smallest change that fixes it. Don't refactor unrelated code.
+      - Add a test that fails without your fix and passes with it.
+      - Run the relevant tests.
+      If you were sent back by the reviewer, address every point it raised.
+    verdicts:
+      done: next
+      blocked: stop
+
+  - id: reviewer
+    title: Reviewer
+    model: opus
+    effort: high
+    access: read
+    internet: false
+    max_rounds: 2
+    instructions: |
+      Review the fix (the diff is below) as a careful senior engineer.
+      - Does it fix the root cause, not just the symptom?
+      - Does the new test really catch the bug?
+      - Bugs, broken edge cases, security problems, unrelated changes?
+      Only raise real problems, not style preferences. If something must change,
+      list each problem with file, line and what to do.
+    verdicts:
+      approve: next
+      changes: back:fixer

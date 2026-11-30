@@ -12,7 +12,7 @@ from typing import Annotated
 
 import typer
 
-from kiln import __version__
+from kiln import __version__, git
 from kiln import config as cfg
 from kiln.adapters import AgentAdapter, AgentRequest, get_adapter
 from kiln.blobs import BlobStore
@@ -23,7 +23,10 @@ from kiln.sandbox import BwrapSandbox, NoSandbox, Sandbox
 from kiln.state import InvalidTransition, Size, StaleState, Store, TaskState, UnknownTask
 from kiln.watch import Watcher
 
-app = typer.Typer(no_args_is_help=True, add_completion=False, help="Kiln: a safe software team.")
+app = typer.Typer(
+    add_completion=False,
+    help="Kiln: your AI team, safely sandboxed. Run `kiln` with no arguments for the app.",
+)
 task_app = typer.Typer(no_args_is_help=True, help="Add, list and move tasks.")
 app.add_typer(task_app, name="task")
 
@@ -65,6 +68,45 @@ def make_agent(conf: cfg.KilnConfig, role: str, sandbox: Sandbox) -> AgentAdapte
 def _fail(msg: str) -> typer.Exit:
     typer.secho(msg, fg=typer.colors.RED, err=True)
     return typer.Exit(1)
+
+
+@app.callback(invoke_without_command=True)
+def main(ctx: typer.Context, repo: RepoOpt = Path(".")) -> None:
+    """Open the Kiln app (fix a bug, build a feature, ...) when run with no command."""
+    if ctx.invoked_subcommand is not None:
+        return
+    paths = RepoPaths.for_repo(repo)
+    try:
+        git.head(paths.root)
+    except git.GitError:
+        raise _fail(
+            f"{paths.root} isn't a git project with at least one commit yet.\n"
+            "Run kiln inside your project folder (git init && git commit first if it's new)."
+        ) from None
+    try:
+        cfg.load(paths.config)
+    except cfg.ConfigError as e:
+        raise _fail(str(e)) from None
+    from kiln.tui.app import run_tui
+
+    run_tui(repo)
+
+
+@app.command("list")
+def list_cmd(repo: RepoOpt = Path(".")) -> None:
+    """Recent jobs and tasks."""
+    with _store(repo) as store:
+        jobs = store.jobs(limit=15)
+        tasks = [t for t in store.tasks() if t.state not in (TaskState.MERGED, TaskState.CANCELLED)]
+    if not jobs and not tasks:
+        typer.echo("nothing yet: run `kiln` to start")
+    for j in jobs:
+        typer.echo(
+            f"job #{j.id:<4} {j.workflow:<9} {j.state:<8} {j.title[:70]}"
+            + (f"  ⎇ {j.branch}" if j.branch else "")
+        )
+    for t in tasks:
+        typer.echo(f"task #{t.id:<3} {t.size:<9} {t.state.value:<8} {t.title[:70]}")
 
 
 @app.command()

@@ -1,0 +1,37 @@
+name: review
+title: Review a branch
+icon: "🔍"
+description: Review a branch's changes against main, then check the findings.
+input:
+  kind: branch
+  label: Pick the branch to review (it's compared with main)
+branch_prefix: review
+stages:
+  - id: reviewer
+    title: Reviewer
+    model: opus
+    effort: high
+    access: run
+    internet: false
+    instructions: |
+      Review the branch's change (the diff against main is below; the checkout is
+      the branch itself). Read the surrounding code and run the tests if useful.
+      Look for bugs, broken edge cases, missing tests, security problems and
+      unrelated changes. Don't edit files. For each finding give the file, the
+      line, the problem and the fix.
+    verdicts:
+      findings: next
+      approve: done
+
+  - id: verifier
+    title: Verifier
+    model: sonnet
+    effort: high
+    access: read
+    internet: false
+    instructions: |
+      Check each finding from the reviewer against the code. Drop the ones that
+      are wrong or just style, and keep a confirmed list, most important first.
+    verdicts:
+      confirmed: next
+      none_real: done

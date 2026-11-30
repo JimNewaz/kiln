@@ -23,7 +23,7 @@ from typing import Any
 
 from kiln.state.machine import PARKED, InvalidTransition, Size, TaskState, check_transition
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 _SCHEMA = """
 CREATE TABLE tasks (
@@ -69,7 +69,24 @@ ALTER TABLE tasks ADD COLUMN depends_on TEXT NOT NULL DEFAULT '[]';
 ALTER TABLE tasks ADD COLUMN position INTEGER NOT NULL DEFAULT 0;
 CREATE INDEX tasks_goal ON tasks(goal_id, position);
 """,
+    2: """
+CREATE TABLE jobs (
+    id         INTEGER PRIMARY KEY,
+    workflow   TEXT NOT NULL,
+    title      TEXT NOT NULL,
+    input      TEXT NOT NULL,
+    state      TEXT NOT NULL,
+    stage      TEXT,
+    branch     TEXT,
+    base       TEXT,
+    summary    TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+""",
 }
+
+JOB_STATES = ("running", "paused", "done", "stopped", "failed")
 
 
 def now() -> str:
@@ -117,6 +134,27 @@ class Goal:
     summary: str
     created_at: str
     updated_at: str
+
+
+@dataclass(frozen=True)
+class Job:
+    """One run of a workflow (fix this bug, build that feature)."""
+
+    id: int
+    workflow: str
+    title: str
+    input: str
+    state: str  # running | paused | done | stopped | failed
+    stage: str | None
+    branch: str | None
+    base: str | None
+    summary: str
+    created_at: str
+    updated_at: str
+
+    @property
+    def finished(self) -> bool:
+        return self.state in ("done", "stopped", "failed")
 
 
 @dataclass(frozen=True)
@@ -334,6 +372,59 @@ class Store:
             )
             self._insert_event(db, "goal.state", actor, {"goal_id": goal_id, "state": state}, None)
         return self.goal(goal_id)
+
+    # -- jobs -----------------------------------------------------------------
+
+    def add_job(self, workflow: str, title: str, text: str, *, actor: str = "human") -> Job:
+        title = " ".join(title.split())[:120] or workflow
+        with self._tx() as db:
+            ts = now()
+            cur = db.execute(
+                "INSERT INTO jobs (workflow, title, input, state, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (workflow, title, text, "running", ts, ts),
+            )
+            job_id = _rowid(cur)
+            self._insert_event(
+                db,
+                "job.created",
+                actor,
+                {"job_id": job_id, "workflow": workflow, "title": title},
+                None,
+            )
+        return self.job(job_id)
+
+    def job(self, job_id: int) -> Job:
+        row = self._db.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+        if row is None:
+            raise UnknownTask(f"job {job_id}")
+        return Job(**{k: row[k] for k in row.keys()})  # noqa: SIM118
+
+    def jobs(self, limit: int = 50) -> list[Job]:
+        rows = self._db.execute("SELECT * FROM jobs ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+        return [Job(**{k: r[k] for k in r.keys()}) for r in rows]  # noqa: SIM118
+
+    def update_job(self, job_id: int, *, actor: str = "kiln", **fields: str | None) -> Job:
+        allowed = {"state", "stage", "branch", "base", "summary"}
+        if not fields or not set(fields) <= allowed:
+            raise ValueError(f"can only update {sorted(allowed)}")
+        if "state" in fields and fields["state"] not in JOB_STATES:
+            raise ValueError(f"bad job state {fields['state']!r}")
+        cols = ", ".join(f"{k} = ?" for k in fields)
+        with self._tx() as db:
+            db.execute(
+                f"UPDATE jobs SET {cols}, updated_at = ? WHERE id = ?",  # noqa: S608
+                (*fields.values(), now(), job_id),
+            )
+            if "state" in fields or "stage" in fields:
+                self._insert_event(
+                    db,
+                    "job.update",
+                    actor,
+                    {"job_id": job_id, **{k: fields[k] for k in fields if k in ("state", "stage")}},
+                    None,
+                )
+        return self.job(job_id)
 
     def events_after(self, after_id: int, *, kinds: tuple[str, ...] = ()) -> list[Event]:
         sql = "SELECT * FROM events WHERE id > ?"

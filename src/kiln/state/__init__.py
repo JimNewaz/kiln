@@ -7,7 +7,7 @@ from kiln.state.machine import (
     allowed_next,
     check_transition,
 )
-from kiln.state.store import Event, Goal, StaleState, Store, Task, UnknownTask
+from kiln.state.store import Event, Goal, Job, StaleState, Store, Task, UnknownTask
 
 __all__ = [
     "PARKED",
@@ -15,6 +15,7 @@ __all__ = [
     "Event",
     "Goal",
     "InvalidTransition",
+    "Job",
     "Size",
     "StaleState",
     "Store",
